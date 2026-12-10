@@ -131,8 +131,11 @@ def test_invalid_toml(tmp_path: Path) -> None:
 
 
 def test_unknown_service_lists_known_slugs() -> None:
+    known: str = ", ".join(sorted(registry()))
+
+    assert "fake, " in known
     assert errors_for({"services": {"nope": {"usernames": ["a"], "delay": 1}}}) == [
-        "services.nope: unknown service 'nope' (known services: fake, noclaim)"
+        f"services.nope: unknown service 'nope' (known services: {known})"
     ]
 
 

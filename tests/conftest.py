@@ -1,20 +1,26 @@
-"""Shared fixtures: a scriptable FakeService, a fake clock, log capture and a recording notifier."""
+"""Shared fixtures: a scriptable FakeService, a fake clock, log capture, a recording
+notifier and stub HTTP sessions for service tests."""
 
 import asyncio
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import pytest
 from loguru import logger
-from niquests import AsyncSession
+from niquests import AsyncSession, Response
 
-from ballista.config import Instance, InstanceConfig
+from ballista.config import ConfigError, Instance, InstanceConfig, parse_config
 from ballista.models import Availability, ClaimResult
 from ballista.notifier import Event, Notifier
 from ballista.ratelimit import RateLimiter
-from ballista.services import base
+from ballista.services import base, discover, registry
 from ballista.services.base import Service
+
+# Register the shipped services before any test snapshots the registry. A module
+# first imported inside a test would be unregistered after it and, being cached,
+# never registered again by a later discover().
+discover()
 
 
 class Stop(BaseException):
@@ -253,3 +259,67 @@ def make_limiter(clock: FakeClock, min_interval: float = 0.0) -> RateLimiter:
 def session_factory() -> AsyncSession:
     """A real but unused session; FakeService makes no requests."""
     return AsyncSession()
+
+
+@dataclass(frozen=True, slots=True)
+class Sent:
+    """One request a service made through a stub session."""
+
+    method: str
+    url: str
+    params: object
+    allow_redirects: object
+
+
+def http_response(
+    status: int, headers: Mapping[str, str] | None = None, body: bytes = b""
+) -> Response:
+    """A response with ``status``, ``headers`` and ``body``, already read."""
+    response: Response = Response()
+
+    response.status_code = status
+    response.headers.update(headers or {})
+    response._content = body
+
+    return response
+
+
+def stub_service[S: Service[Any]](
+    service: type[S],
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: Mapping[str, str] | None = None,
+    body: bytes = b"",
+) -> tuple[S, list[Sent]]:
+    """An instance of ``service`` whose session answers every request with
+    ``status``, ``headers`` and ``body`` instead of touching the network, and the
+    requests it sent."""
+    session: AsyncSession = AsyncSession()
+    sent: list[Sent] = []
+
+    async def request(method: str, url: str, **kwargs: Any) -> Response:
+        sent.append(
+            Sent(method, url, kwargs.get("params"), kwargs.get("allow_redirects"))
+        )
+
+        return http_response(status, headers, body)
+
+    monkeypatch.setattr(session, "request", request)
+
+    config: InstanceConfig = service.config_model.model_validate(
+        {"usernames": ["placeholder"], "delay": 0}
+    )
+
+    return service(config, session), sent
+
+
+def username_errors(slug: str, username: str) -> list[str]:
+    """Startup errors for one ``slug`` instance watching only ``username``."""
+    try:
+        parse_config(
+            {"services": {slug: {"usernames": [username], "delay": 60}}}, registry()
+        )
+    except ConfigError as e:
+        return e.errors
+
+    return []

@@ -25,7 +25,8 @@ src/ballista/
   services/
     __init__.py      discover(), registry()
     base.py          Service ABC; subclasses register themselves by slug
-tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier
+tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier,
+                     stub_service(), username_errors()
 ```
 
 ## Commands
@@ -134,7 +135,7 @@ class Example(Service[ExampleConfig]):
 - `current_username()` is required whenever `claim()` is overridden (`TypeError` at import otherwise): return the name the account holds now, or None if the service cannot say. The runner uses it at startup to restore the held name, and to settle a `claim()` that raised: right after it, and again each time the name is seen unavailable, so a name another account won becomes a failed claim instead of blocking forever. The runner owns and closes `self.session`, one per instance, so cookies and credentials never leak between instances.
 - Return `UNKNOWN` for ambiguous responses; never guess `AVAILABLE`. Other exceptions from `check()` are logged by the runner and count as `UNKNOWN`; an exception from `claim()` leaves the outcome unknown: the runner settles it with `current_username()` or a re-check, and until settled it claims no lower-priority name. The exception's type and message are sent in full as the notification detail.
 - Services are stateless with respect to priority, notifications and pacing; the runner owns all of that.
-- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). Mock at the session level, e.g. pass a fake object with async `get`/`post` returning `niquests.Response` objects with the needed status and headers.
+- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). `stub_service(Service, monkeypatch, status, headers, body)` from `tests.conftest` builds the service on a session whose every request returns that status, headers and body, and records what was sent (`Sent(method, url, params, allow_redirects)`); `username_errors(slug, name)` returns the startup errors for one name. Cover each status mapping, the rate-limit signal and its `retry_after`, and names on both sides of `username_pattern`.
 
 ## Secrets
 
@@ -176,7 +177,7 @@ class Example(Service[ExampleConfig]):
 ## Testing
 
 - `tests/conftest.py` registers `FakeService` (slug `fake`, claim support, a scripted `current_username()`, `FakeConfig` with a `token` key) and `NoClaimService` (slug `noclaim`). Script behaviour per username with the `script` fixture; drive time with the `clock` fixture (`FakeClock`, whose `sleep` advances virtual time); capture logs with the `logs` fixture; record notifications with `RecordingNotifier`.
-- The autouse `isolated_registry` fixture undoes services registered inside a test, so tests may define throwaway `Service` subclasses.
+- The autouse `isolated_registry` fixture undoes services registered inside a test, so tests may define throwaway `Service` subclasses (inside the test or a fixture, not at module level). `conftest.py` calls `discover()` at import so the shipped services are registered in every snapshot; `registry()` in tests therefore holds them as well as `fake` and `noclaim`.
 - `tests` is a package: import helpers with `from tests.conftest import ...`.
 - Never make real network calls in tests; patch `Webhook.execute_async` for notifier tests.
 
