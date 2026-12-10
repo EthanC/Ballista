@@ -18,13 +18,13 @@ src/ballista/
   log.py             Loguru setup, stdlib interception, async Discord log sink
   http.py            create_session(): niquests AsyncSession factory
   notifier.py        Event, build_message(), Notifier (Clyde Components v2)
-  models.py          Availability (StrEnum), ClaimResult (dataclass)
-  ratelimit.py       RateLimiter (per service), RateLimited (exception)
+  models.py          Availability, Confidence, ClaimOutcome (StrEnums), ClaimResult (dataclass)
+  ratelimit.py       RateLimiter (per service, and per check with its own floor), RateLimited
   runner.py          InstanceRunner: the check/claim/notify loop for one instance
   schema.py          build_schema(): config.toml JSON Schema (config.schema.json)
   services/
     __init__.py      discover(), registry()
-    base.py          Service ABC; subclasses register themselves by slug
+    base.py          Service ABC, @check and Check; subclasses register themselves by slug
     github.py        HEAD github.com/<name>: 404 free, 200 taken
     mastodon.py      GET mastodon.social /api/v1/accounts/lookup: 404 free, 200 taken
     snapchat.py      HEAD snapchat.com/@<name>: 404 free, 200 taken
@@ -79,7 +79,7 @@ Ballista supports only the latest Python release, currently 3.15. When a new ver
 
 ## Availability and claiming
 
-This is the target design. The runner, `models.py` and the shipped services predate it (one `check()` per service, a two-outcome `ClaimResult`, check-then-claim, claims that always skip the floor). Bring code into line when it is touched; do not treat the older behaviour as precedent. Names below (`@check`, `Confidence`, `ClaimOutcome`, `check_before_claim`, `confirmations`) are the intended API.
+The core implements this: `@check` and `Check` in `services/base.py`, `Confidence`, `ClaimOutcome` and `ClaimResult` in `models.py`, the rules below in `runner.py`. Transitional: a service that still defines a plain `check()` method instead of `@check` methods runs it as one RELIABLE check; the fallback goes once every shipped service is migrated.
 
 ### Choosing check methods
 
@@ -87,18 +87,19 @@ When adding or changing a service, look for methods in this order of preference:
 
 1. **Unauthenticated structured API** (a JSON answer from a signup validator or a lookup endpoint): always best. `Confidence.RELIABLE`.
 2. **Status code of a page or endpoint** (`HEAD` → 404 / 200): good, not perfect; suspended, reserved and deactivated names also answer "not found". `Confidence.WEAK`.
-3. **Authenticated structured API**: `Confidence.RELIABLE`, but not preferred: it needs credentials and puts an account at risk. It runs only on instances that configure those credentials; never make credentials required to check.
+3. **Authenticated structured API**: `Confidence.RELIABLE`, but not preferred: it needs credentials and puts an account at risk. Declare it with `requires="<field>"` so it runs only on instances that set that config field; never make credentials required to check (a service needs at least one check without `requires`).
 4. **HTML scraping**: last resort, always `Confidence.WEAK`. Never write it without the human's explicit approval for that service and that page; ask first, and record the approval and the reason in the module docstring.
 
 Implement every independent method from 1 and 2 that the service offers (and 3 where credentials exist), not only the best one: a second check exists to veto a false "available". Two checks are independent only when they use different endpoints or mechanisms; `HEAD` and `GET` of the same page are one check. Tier by how the answer is obtained, as above, and say in the check's docstring what it cannot see (reserved names, suspended accounts).
 
 ### Confidence (check-only instances)
 
-- A service declares one or more checks, each tagged `Confidence.RELIABLE` or `Confidence.WEAK`, most reliable first. Each check is one query through the shared limiter. The runner combines them; a service never calls one check from another or weighs results itself.
-- Per username, per cycle, checks run in declared order. Any `UNAVAILABLE`, from either tier, settles the name as unavailable and stops the cycle for it, so a taken name costs one query. `UNKNOWN` from a check contributes nothing and the next check runs; all `UNKNOWN` is `UNKNOWN`.
+- A service declares one or more checks, each tagged `Confidence.RELIABLE` or `Confidence.WEAK`, most reliable first (`TypeError` at import otherwise). Each check is one query, through the service's shared limiter unless it declares its own `min_interval` (see **Rate-limit rules**). The runner combines them; a service never calls one check from another or weighs results itself.
+- Per username, per cycle, checks run in declared order. Any `UNAVAILABLE`, from either tier, settles the name as unavailable and stops the cycle for it, so a taken name costs one query. `UNKNOWN` from a check, or a check skipped for its own rate limit, contributes nothing and the next check runs; all `UNKNOWN` is `UNKNOWN`.
 - No `UNAVAILABLE` and at least one RELIABLE `AVAILABLE`: confirmed, notify at once.
 - Only WEAK `AVAILABLE` results, however many agree: one step towards the instance's `confirmations` (config key, default 3, minimum 1). The `AVAILABLE` notification is sent when that many consecutive cycles have passed, and is marked low confidence. An `UNKNOWN` cycle neither counts nor resets the streak; `UNAVAILABLE` resets it. A RELIABLE `AVAILABLE` during the streak notifies at once, unmarked.
 - One `AVAILABLE` notification per availability window: a low-confidence one is not followed by an upgrade when a RELIABLE check later agrees.
+- `RUN_ONCE` has no later cycles, so a WEAK `AVAILABLE` is re-checked within the pass (`delay` apart) until it reaches `confirmations`, stopping at the first result that is not `AVAILABLE`.
 
 ### Claiming (`claim = true`)
 
@@ -110,7 +111,7 @@ Implement every independent method from 1 and 2 that the service offers (and 3 w
 - Return `UNAVAILABLE` only for a rejection the service positively identifies as "name not available". Anything ambiguous is `FAILED`: never let broken credentials pass as a taken name.
 - A polling claim is an ordinary query: it obeys `min_interval`, `delay` and pauses. Exhausted rate-limit retries change no state and send nothing.
 - **Check-first** is the exception, for services where a blind claim is costly: a rejected attempt counts against a username-change quota, repeated rejections trigger a lockout or captcha, or the claim endpoint is limited far harder than the check. Such a service sets `check_before_claim = True`, with a comment giving the reason. Users may override either way per instance with the `check_before_claim` config key (unset: the service's default; set without `claim = true`: a warning).
-- In check-first mode the runner runs only the first declared check each cycle and claims on its first `AVAILABLE`, WEAK or not: no further checks, no `confirmations`. The claim is the authority, and waiting for certainty gives the name away. That claim skips the floor but waits out pauses. A claim that then returns `UNAVAILABLE` is the check's false positive: log it at `info` and carry on.
+- In check-first mode the runner runs only the first declared check each cycle (the next one if that is skipped for its own rate limit) and claims on its first `AVAILABLE`, WEAK or not: no further checks, no `confirmations`. The claim is the authority, and waiting for certainty gives the name away. That claim skips the floor but waits out pauses. A claim that then returns `UNAVAILABLE` is the check's false positive: log it at `info` and carry on.
 - With claiming on, `AVAILABLE` is not notified; the events are `CLAIMED`, `CLAIM_FAILED` and `CLAIM_UNCONFIRMED`. The one exception is a name blocked by a higher-priority unconfirmed claim: it is checked, never claimed, and notified under the confidence rules above.
 - A service that supports claiming still implements its checks: check-only instances, check-first mode, blocked names and settling a raised claim all use them.
 
@@ -198,8 +199,8 @@ class Example(Service[ExampleConfig]):
         return f"https://example.com/{username}"
 ```
 
-- `slug`, `name` and `min_interval` are required; a missing or invalid attribute, or a duplicate slug, raises `TypeError` at import.
-- At least one `@check` method is required. Pick methods and tiers by **Choosing check methods**; HTML scraping needs the human's explicit approval first. For a profile page, send `HEAD` (bodies run to megabytes) with `allow_redirects=False`, so a moved or interstitial page comes back as `UNKNOWN` instead of a followed 200.
+- `slug`, `name` and `min_interval` are required; a missing or invalid attribute, or a duplicate slug, raises `TypeError` at import. A subclass defining none of the three is an intermediate base (shared checks or helpers) and is not registered.
+- At least one `@check` method is required. `@check(confidence, *, min_interval=None, requires=None)` takes the tier, an optional own rate-limit floor and an optional config field the check needs; the method stays an ordinary method. Checks are inherited; redefining one without `@check` removes it. Pick methods and tiers by **Choosing check methods**; HTML scraping needs the human's explicit approval first. For a profile page, send `HEAD` (bodies run to megabytes) with `allow_redirects=False`, so a moved or interstitial page comes back as `UNKNOWN` instead of a followed 200.
 - Set `username_pattern` (matched with `fullmatch`) and `username_rule` whenever the service answers "not found" for names it would never register; otherwise a malformed name is reported available. A configured name that does not match is not fatal: once the file is otherwise valid, each one is logged at `error` (`services.<slug>[i].usernames[j]: not a valid <Name> username; expected <rule> (got '…'); skipping it`) and left out of that instance's in-memory list, priority order kept, until the next start; `config.toml` is never rewritten. An instance left with no usernames is skipped with one more error, and the other instances keep their labels. Check-time code can then assume valid names, but still `quote()` them into URLs.
 - `supports_claim` is derived from whether `claim()` is overridden; `claim = true` in config is rejected for services that do not override it.
 - `setup()` runs before the first query (log in, fetch tokens); `close()` runs at the end. A failing `setup()` is retried with backoff (it may raise `RateLimited`), so it must be safe to call again; in `RUN_ONCE` mode it is retried 3 times, then the failure ends the instance.
@@ -236,7 +237,8 @@ class Example(Service[ExampleConfig]):
 ## Rate-limit rules
 
 - Set `min_interval` from the service's documented limit, or from observed behaviour when undocumented (err on the slow side). It is shared by every instance of the service.
-- On HTTP 429 or a service-specific throttle signal, raise `RateLimited(retry_after)`, passing `Service.retry_after(response)` (it reads `Retry-After`, and numeric or ISO 8601 `X-RateLimit-Reset` / `X-Rate-Limit-Reset`) or the service's own hint. The core pauses every instance of that service, uses exponential backoff with jitter when no usable hint is given (hints under 1s count as missing; hints are capped at one hour), and retries the query after the pause. Consecutive rate limits are counted per instance; only the pause is shared.
+- A check whose endpoint is limited far harder than the rest of the service (GitHub's REST API: 60 requests an hour) declares its own `@check(..., min_interval=...)`. It gets its own limiter, shared by every instance: its rate limits pause only it, and the runner skips it (it counts as `UNKNOWN`) whenever that limiter is paused or has no free slot, instead of waiting, so the other checks keep the service moving. A skipped or rate-limited own-limiter check is not retried within the cycle.
+- On HTTP 429 or a service-specific throttle signal, raise `RateLimited(retry_after)`, passing `Service.retry_after(response)` (it reads `Retry-After`, and numeric or ISO 8601 `X-RateLimit-Reset` / `X-Rate-Limit-Reset`) or the service's own hint. The core pauses the limiter the query went through (every instance of that service, or of that check), uses exponential backoff with jitter when no usable hint is given (hints under 1s count as missing; hints are capped at one hour), and, on the shared limiter, retries the query after the pause. Consecutive rate limits are counted per instance and limiter; only the pause is shared.
 - Never sleep and retry inside a service, never call the session in a loop to "try again", and never bypass the shared `RateLimiter`. The session's automatic retries cover only 502/503/504 and connection errors; 429 is never retried there.
 - A configured `delay` is a preference; the limiter always enforces the floor and active pauses on top of it. A claim-first (polling) claim is paced like a check; only a claim that follows an `AVAILABLE` check skips the floor, and it still waits out pauses.
 - Every declared check is its own query against the floor, so a name that passes two checks takes two intervals. Account for that when setting `min_interval`, not by skipping the limiter.
@@ -249,7 +251,7 @@ class Example(Service[ExampleConfig]):
 
 ## Testing
 
-- `tests/conftest.py` registers `FakeService` (slug `fake`, claim support, a scripted `current_username()`, `FakeConfig` with a `token` key) and `NoClaimService` (slug `noclaim`). Script behaviour per username with the `script` fixture; drive time with the `clock` fixture (`FakeClock`, whose `sleep` advances virtual time); capture logs with the `logs` fixture; record notifications with `RecordingNotifier`.
+- `tests/conftest.py` registers `FakeService` (slug `fake`, one RELIABLE `lookup` check, claim support with `check_before_claim = True`, a scripted `current_username()`, `FakeConfig` with a `token` key) and `NoClaimService` (slug `noclaim`, one WEAK check). Script behaviour per username with the `script` fixture; drive time with the `clock` fixture (`FakeClock`, whose `sleep` advances virtual time); capture logs with the `logs` fixture; record notifications with `RecordingNotifier` (`low_confidence` lists the names notified as such). `tests/test_runner.py` has a `tiered` fixture: a claim-first service with a RELIABLE `api` check (own 60s floor) and a WEAK `page` check, scripted as `api:<name>` and `page:<name>`.
 - The autouse `isolated_registry` fixture undoes services registered inside a test, so tests may define throwaway `Service` subclasses (inside the test or a fixture, not at module level). `conftest.py` calls `discover()` at import so the shipped services are registered in every snapshot; `registry()` in tests therefore holds them as well as `fake` and `noclaim`.
 - `tests` is a package: import helpers with `from tests.conftest import ...`.
 - Never make real network calls in tests; patch `Webhook.execute_async` for notifier tests.

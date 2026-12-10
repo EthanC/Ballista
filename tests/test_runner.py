@@ -6,13 +6,14 @@ from typing import Any
 import pytest
 
 from ballista.app import Ballista
-from ballista.models import Availability, ClaimResult
+from ballista.models import Availability, ClaimOutcome, ClaimResult, Confidence
 from ballista.notifier import Event
 from ballista.ratelimit import RateLimited, RateLimiter
 from ballista.runner import MAX_RATE_LIMIT_RETRIES, InstanceRunner
-from ballista.services.base import Service
+from ballista.services.base import Service, check
 from tests.conftest import (
     FakeClock,
+    FakeConfig,
     FakeService,
     RecordingNotifier,
     Script,
@@ -39,11 +40,14 @@ def runner(
     notifier: RecordingNotifier | None = None,
     service: type[Service[Any]] = FakeService,
     limiter: RateLimiter | None = None,
+    check_limiters: dict[str, RateLimiter] | None = None,
+    **extra: Any,
 ) -> InstanceRunner:
-    """Build a runner for FakeService on the virtual clock."""
+    """Build a runner for FakeService on the virtual clock; ``extra`` adds config keys."""
     return InstanceRunner(
-        make_instance(usernames, claim=claim, delay=delay, service=service),
+        make_instance(usernames, claim=claim, delay=delay, service=service, **extra),
         limiter or make_limiter(clock, min_interval),
+        check_limiters=check_limiters,
         run_once=run_once,
         notifier=notifier or RecordingNotifier(script),
         session_factory=session_factory,
@@ -145,7 +149,12 @@ async def test_failed_claim_drops_nothing_and_notifies_once_per_window(
     script: Script, clock: FakeClock
 ) -> None:
     script.checks = {"a": [A, A, U, A], "b": [A]}
-    script.claims = {"a": [ClaimResult(False, "taken"), ClaimResult(False, "taken")]}
+    script.claims = {
+        "a": [
+            ClaimResult(ClaimOutcome.FAILED, "quota"),
+            ClaimResult(ClaimOutcome.FAILED, "quota"),
+        ]
+    }
     script.max_checks = 6
     notifier = RecordingNotifier(script)
     instance: InstanceRunner = runner(
@@ -165,7 +174,7 @@ async def test_failed_claim_drops_nothing_and_notifies_once_per_window(
         (Event.CLAIMED, "b"),
         (Event.CLAIM_FAILED, "a"),
     ]
-    assert notifier.events[0][2] == "taken"
+    assert notifier.events[0][2] == "quota"
     assert script.count("claim") == 5
     assert instance.active == ["a"]
     assert instance.held == "b"
@@ -257,7 +266,7 @@ async def test_rate_limited_claim_is_retried_after_pause(
     script: Script, clock: FakeClock
 ) -> None:
     script.checks["foo"] = [A]
-    script.claims["foo"] = [RateLimited(20), ClaimResult(True)]
+    script.claims["foo"] = [RateLimited(20), ClaimResult(ClaimOutcome.CLAIMED)]
 
     instance: InstanceRunner = runner(script, clock, ["foo"], claim=True)
 
@@ -278,7 +287,8 @@ async def test_check_exception_is_isolated(
 
     assert [name for _, name, _, _ in notifier.events] == ["b"]
     assert any(
-        level == "ERROR" and "failed to check @a" in message for level, message in logs
+        level == "ERROR" and "the lookup check of @a on Fake failed" in message
+        for level, message in logs
     )
 
 
@@ -331,7 +341,9 @@ async def test_unconfirmed_claim_is_settled_when_seen_available_again(
     script: Script, clock: FakeClock
 ) -> None:
     script.checks = {"b": [A, U, A]}
-    script.claims = {"b": [TimeoutError("read timed out"), ClaimResult(True)]}
+    script.claims = {
+        "b": [TimeoutError("read timed out"), ClaimResult(ClaimOutcome.CLAIMED)]
+    }
     script.current = [None]
     script.max_checks = 6
     instance: InstanceRunner = runner(script, clock, ["a", "b"], claim=True)
@@ -503,9 +515,9 @@ async def test_backoff_is_not_reset_by_another_instance(
         limited.instance.config, session_factory()
     )
 
-    assert await limited._check(service, "a") is X
-    assert await healthy._check(service, "b") is U
-    assert await limited._check(service, "a") is X
+    assert (await limited._evaluate(service, "a")).availability is X
+    assert (await healthy._evaluate(service, "b")).availability is U
+    assert (await limited._evaluate(service, "a")).availability is X
 
     pauses: list[str] = [
         message.split("pausing Fake for ")[1].split(",")[0]
@@ -564,3 +576,432 @@ async def test_crashed_instance_does_not_stop_others(
         and message.startswith("broken#1: stopped after an unexpected error")
         for level, message in logs
     )
+
+
+@pytest.fixture
+def tiered(script: Script) -> type[Service[FakeConfig]]:
+    """A claiming service with a RELIABLE ``api`` check (its own 60s floor when given
+    a check limiter) and a WEAK ``page`` check, scripted as ``api:<name>`` and
+    ``page:<name>``. It claims straight away and cannot say which name it holds."""
+
+    class Tiered(Service[FakeConfig]):
+        slug = "tiered"
+        name = "Tiered"
+        min_interval = 0
+        config_model = FakeConfig
+
+        @check(Confidence.RELIABLE, min_interval=60)
+        async def api(self, username: str) -> Availability:
+            return script.check(f"api:{username}")
+
+        @check(Confidence.WEAK)
+        async def page(self, username: str) -> Availability:
+            return script.check(f"page:{username}")
+
+        async def claim(self, username: str) -> ClaimResult:
+            return script.claim(username)
+
+        async def current_username(self) -> str | None:
+            return None
+
+    return Tiered
+
+
+def checked(script: Script) -> list[str]:
+    """The checks the script recorded, in order."""
+    return [call[1] for call in script.calls if call[0] == "check"]
+
+
+async def test_reliable_available_notifies_at_once(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:foo": [A], "page:foo": [A]}
+    notifier = RecordingNotifier(script)
+
+    await runner(
+        script, clock, ["foo"], run_once=True, notifier=notifier, service=tiered
+    ).run()
+
+    assert checked(script) == ["api:foo", "page:foo"]
+    assert notifier.events == [(Event.AVAILABLE, "foo", None, None)]
+    assert notifier.low_confidence == []
+
+
+async def test_any_unavailable_vetoes_and_stops_the_checks(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:a": [A], "page:a": [U], "api:b": [U]}
+    notifier = RecordingNotifier(script)
+
+    await runner(
+        script, clock, ["a", "b"], run_once=True, notifier=notifier, service=tiered
+    ).run()
+
+    assert checked(script) == ["api:a", "page:a", "api:b"]
+    assert notifier.events == []
+
+
+async def test_weak_results_need_confirmations_in_a_row(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    # Cycles: streak 1, unknown (kept), 2, unavailable (reset), 1, 2, 3 -> notify,
+    # then still available.
+    script.checks = {"api:foo": [X], "page:foo": [A, X, A, U, A, A, A, A]}
+    script.max_checks = 16
+    notifier = RecordingNotifier(script)
+
+    await run_until_stopped(
+        runner(script, clock, ["foo"], notifier=notifier, service=tiered)
+    )
+
+    assert notifier.events == [(Event.AVAILABLE, "foo", None, None)]
+    assert notifier.low_confidence == ["foo"]
+    assert [i // 2 for i, call in enumerate(script.calls) if call[0] == "notify"] == [7]
+
+
+async def test_reliable_result_during_a_streak_notifies_unmarked(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:foo": [X, A], "page:foo": [A]}
+    script.max_checks = 6
+    notifier = RecordingNotifier(script)
+
+    await run_until_stopped(
+        runner(script, clock, ["foo"], notifier=notifier, service=tiered)
+    )
+
+    assert notifier.events == [(Event.AVAILABLE, "foo", None, None)]
+    assert notifier.low_confidence == []
+
+
+async def test_confirmations_key(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:foo": [X], "page:foo": [A]}
+    notifier = RecordingNotifier(script)
+
+    await runner(
+        script,
+        clock,
+        ["foo"],
+        run_once=True,
+        notifier=notifier,
+        service=tiered,
+        confirmations=1,
+    ).run()
+
+    assert notifier.low_confidence == ["foo"]
+    assert script.count("check") == 2
+
+
+async def test_run_once_confirms_weak_results_by_rechecking(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:a": [X], "page:a": [A]}
+    notifier = RecordingNotifier(script)
+
+    await runner(
+        script,
+        clock,
+        ["a", "b"],
+        run_once=True,
+        delay=5,
+        notifier=notifier,
+        service=tiered,
+    ).run()
+
+    assert checked(script) == [
+        *["api:a", "page:a"] * 3,
+        "api:b",
+    ]
+    assert clock.sleeps == [5, 5, 5]
+    assert notifier.low_confidence == ["a"]
+
+
+async def test_run_once_stops_confirming_at_an_unknown_result(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:foo": [X], "page:foo": [A, X]}
+    notifier = RecordingNotifier(script)
+
+    await runner(
+        script, clock, ["foo"], run_once=True, notifier=notifier, service=tiered
+    ).run()
+
+    assert script.count("check") == 4
+    assert notifier.events == []
+
+
+async def test_check_with_its_own_limiter_is_skipped_without_a_free_slot(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    await runner(
+        script,
+        clock,
+        ["a", "b"],
+        run_once=True,
+        service=tiered,
+        check_limiters={"api": make_limiter(clock, 60)},
+    ).run()
+
+    assert checked(script) == ["api:a", "page:b"]
+    assert clock.now == 0
+
+
+async def test_rate_limit_on_its_own_limiter_pauses_only_that_check(
+    script: Script,
+    clock: FakeClock,
+    tiered: type[Service[Any]],
+    logs: list[tuple[str, str]],
+) -> None:
+    script.checks = {"api:a": [RateLimited(600)]}
+    own: RateLimiter = make_limiter(clock, 0)
+
+    await runner(
+        script,
+        clock,
+        ["a", "b"],
+        run_once=True,
+        service=tiered,
+        check_limiters={"api": own},
+    ).run()
+
+    assert checked(script) == ["api:a", "page:a", "page:b"]
+    assert clock.now == 0
+    assert own.paused_for == 600
+    assert any(
+        level == "WARNING"
+        and "pausing Tiered's api check for 600.0s, skipping that check until then"
+        in message
+        for level, message in logs
+    )
+
+
+async def test_check_requiring_an_unset_field_does_not_run(
+    script: Script, clock: FakeClock
+) -> None:
+    class Keyed(Service[FakeConfig]):
+        slug = "keyed"
+        name = "Keyed"
+        min_interval = 0
+        config_model = FakeConfig
+
+        @check(Confidence.RELIABLE, requires="token")
+        async def api(self, username: str) -> Availability:
+            return script.check(f"api:{username}")
+
+        @check(Confidence.WEAK)
+        async def page(self, username: str) -> Availability:
+            return script.check(f"page:{username}")
+
+    await runner(script, clock, ["a"], run_once=True, service=Keyed).run()
+    await runner(
+        script, clock, ["b"], run_once=True, service=Keyed, token="secret"
+    ).run()
+
+    assert checked(script) == ["page:a", "api:b"]
+
+
+async def test_claim_first_claims_without_checking(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.claims = {"a": [ClaimResult(ClaimOutcome.UNAVAILABLE)]}
+    notifier = RecordingNotifier(script)
+    instance: InstanceRunner = runner(
+        script,
+        clock,
+        ["a", "b", "c"],
+        claim=True,
+        run_once=True,
+        notifier=notifier,
+        service=tiered,
+    )
+
+    await instance.run()
+
+    assert script.calls == [
+        ("claim", "a"),
+        ("claim", "b"),
+        ("notify", "claimed", "b"),
+    ]
+    assert instance.active == ["a"]
+    assert instance.held == "b"
+
+
+async def test_failed_claims_notify_once_per_run_of_failures(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    failed: ClaimResult = ClaimResult(ClaimOutcome.FAILED, "quota")
+    script.claims = {
+        "a": [failed, failed, ClaimResult(ClaimOutcome.UNAVAILABLE), failed, Stop()]
+    }
+    notifier = RecordingNotifier(script)
+
+    with pytest.raises(Stop):
+        await runner(
+            script, clock, ["a"], claim=True, notifier=notifier, service=tiered
+        ).run()
+
+    assert notifier.events == [
+        (Event.CLAIM_FAILED, "a", "quota", None),
+        (Event.CLAIM_FAILED, "a", "quota", None),
+    ]
+    assert script.count("claim") == 5
+
+
+async def test_blind_claims_are_paced_by_the_floor(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.claims = {
+        name: [ClaimResult(ClaimOutcome.UNAVAILABLE)] for name in ("a", "b", "c")
+    }
+
+    await runner(
+        script,
+        clock,
+        ["a", "b", "c"],
+        claim=True,
+        run_once=True,
+        min_interval=10,
+        service=tiered,
+    ).run()
+
+    # The startup account lookup takes the slot at 0; the claims follow at 10s steps.
+    assert clock.now == 30
+
+
+async def test_exhausted_rate_limits_on_a_claim_change_nothing(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.claims = {"a": [RateLimited(5)]}
+    notifier = RecordingNotifier(script)
+    instance: InstanceRunner = runner(
+        script,
+        clock,
+        ["a"],
+        claim=True,
+        run_once=True,
+        notifier=notifier,
+        service=tiered,
+    )
+
+    await instance.run()
+
+    assert script.count("claim") == MAX_RATE_LIMIT_RETRIES + 1
+    assert notifier.events == []
+    assert instance.active == ["a"]
+
+
+async def test_instance_overrides_the_services_check_before_claim(
+    script: Script, clock: FakeClock
+) -> None:
+    instance: InstanceRunner = runner(
+        script, clock, ["a"], claim=True, run_once=True, check_before_claim=False
+    )
+
+    await instance.run()
+
+    assert script.calls == [("claim", "a"), ("notify", "claimed", "a")]
+
+
+async def test_check_first_claims_on_the_first_check_alone(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"api:a": [A], "page:a": [U]}
+
+    await runner(
+        script,
+        clock,
+        ["a"],
+        claim=True,
+        run_once=True,
+        service=tiered,
+        check_before_claim=True,
+    ).run()
+
+    assert script.calls == [
+        ("check", "api:a"),
+        ("claim", "a"),
+        ("notify", "claimed", "a"),
+    ]
+
+
+async def test_check_first_uses_the_next_check_when_the_first_is_skipped(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.checks = {"page:b": [A]}
+
+    await runner(
+        script,
+        clock,
+        ["a", "b"],
+        claim=True,
+        run_once=True,
+        service=tiered,
+        check_before_claim=True,
+        check_limiters={"api": make_limiter(clock, 60)},
+    ).run()
+
+    assert script.calls == [
+        ("check", "api:a"),
+        ("check", "page:b"),
+        ("claim", "b"),
+        ("notify", "claimed", "b"),
+    ]
+
+
+async def test_unavailable_claim_after_an_available_check_is_a_false_positive(
+    script: Script,
+    clock: FakeClock,
+    tiered: type[Service[Any]],
+    logs: list[tuple[str, str]],
+) -> None:
+    script.checks = {"api:a": [A]}
+    script.claims = {"a": [ClaimResult(ClaimOutcome.UNAVAILABLE)]}
+    notifier = RecordingNotifier(script)
+
+    await runner(
+        script,
+        clock,
+        ["a"],
+        claim=True,
+        run_once=True,
+        notifier=notifier,
+        service=tiered,
+        check_before_claim=True,
+    ).run()
+
+    assert notifier.events == []
+    assert (
+        "INFO",
+        "fake#1: @a looked available on Tiered, but the claim says it is not",
+    ) in logs
+
+
+async def test_blocked_names_are_checked_and_notified_in_claim_first_mode(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    script.claims = {"a": [TimeoutError("read timed out")]}
+    script.checks = {"api:b": [A], "page:b": [A]}
+    notifier = RecordingNotifier(script)
+    instance: InstanceRunner = runner(
+        script,
+        clock,
+        ["a", "b"],
+        claim=True,
+        run_once=True,
+        notifier=notifier,
+        service=tiered,
+    )
+
+    await instance.run()
+
+    assert script.calls == [
+        ("claim", "a"),
+        ("check", "api:a"),
+        ("notify", "claim unconfirmed", "a"),
+        ("check", "api:b"),
+        ("check", "page:b"),
+        ("notify", "available", "b"),
+    ]
+    assert instance.unconfirmed == {"a"}

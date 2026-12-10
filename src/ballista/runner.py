@@ -1,22 +1,26 @@
 """Run one configured service instance: check, claim, notify, repeat."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 from niquests import AsyncSession
 
-from ballista.config import Instance
+from ballista.config import Instance, InstanceConfig
 from ballista.http import create_session
-from ballista.models import Availability, ClaimResult
+from ballista.models import Availability, ClaimOutcome, ClaimResult, Confidence
 from ballista.notifier import Event, Notifier
 from ballista.ratelimit import RateLimited, RateLimiter
-from ballista.services.base import Service
+from ballista.services.base import Check, Service
 
 MAX_RATE_LIMIT_RETRIES: int = 3
 """Times one query is retried after a rate limit before it counts as UNKNOWN."""
+
+SHARED: str = ""
+"""Strike-count key of the service's shared limiter; a check with its own limiter
+counts its strikes under its name."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,24 +31,44 @@ class Unconfirmed:
     """The error the claim raised, as ``Type: message``."""
 
 
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """A username's checks in one cycle, combined."""
+
+    availability: Availability
+    """``UNAVAILABLE`` if any check said so, else ``AVAILABLE`` if any did, else
+    ``UNKNOWN``."""
+
+    confidence: Confidence | None = None
+    """For ``AVAILABLE``: ``RELIABLE`` when a reliable check said so, else ``WEAK``."""
+
+
 class InstanceRunner:
     """Drive one instance through its usernames, in priority order.
 
-    * Every username is checked in configured order, with ``delay`` seconds between
-      queries (stretched by the service's shared rate limiter when needed).
-    * Notifications fire only on a transition to available; ``UNKNOWN`` results do
-      not change the last known state.
-    * With ``claim`` enabled, an available name is claimed first and notified after.
-      A successful claim of the name at index ``i`` drops it and every lower-priority
-      name; higher names are still checked and claimed if they free up. The instance
-      ends once its top name is claimed. A failed claim drops nothing, is notified
-      once per availability window, and is retried next cycle.
+    * Usernames are visited in configured order, with ``delay`` seconds between
+      them (stretched by the service's shared rate limiter when needed).
+    * Checks: a name's checks run most reliable first; the first ``UNAVAILABLE``
+      settles it. One reliable ``AVAILABLE`` (and no ``UNAVAILABLE``) is notified at
+      once; weak ones only after ``confirmations`` such cycles in a row, marked low
+      confidence. ``UNKNOWN`` never changes the last known state. Notifications fire
+      on transitions only.
+    * A check with its own floor has its own limiter, and is skipped (not waited
+      for) while that limiter is paused or has no free slot.
+    * With ``claim`` enabled the runner claims instead of notifying availability.
+      By default it claims every name in rotation straight away (claim-first); in
+      check-first mode it claims a name once its first check says it is available.
+      A claim returns ``CLAIMED`` (the name at index ``i`` is held: it and every
+      lower-priority name are dropped, higher ones stay in rotation),
+      ``UNAVAILABLE`` (handled like an unavailable check) or ``FAILED`` (notified
+      once per run of failures, nothing dropped). The instance ends once its top
+      name is claimed.
     * A claim that raised has an unknown outcome (the request may have gone through).
       It is settled by asking the service which name the account holds, or failing
       that by re-checking the name: still available means the claim failed. While it
-      stays unsettled, lower-priority names are notified but never claimed, and
-      each time the name is seen unavailable the service is asked again, so a name
-      someone else won is settled as a failed claim.
+      stays unsettled, lower-priority names are checked and notified but never
+      claimed, and each time the name is seen unavailable the service is asked
+      again, so a name someone else won is settled as a failed claim.
     * State lives in memory. At startup the held name is restored from
       ``Service.current_username()``.
     * ``setup()`` failures are retried with backoff; in run-once mode only
@@ -56,35 +80,53 @@ class InstanceRunner:
         instance: Instance,
         limiter: RateLimiter,
         *,
+        check_limiters: Mapping[str, RateLimiter] | None = None,
         run_once: bool = False,
         notifier: Notifier | None = None,
         session_factory: Callable[[], AsyncSession] = create_session,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        """Prepare the runner; no I/O happens until ``run()``."""
+        """Prepare the runner; no I/O happens until ``run()``.
+
+        ``limiter`` is the service's shared limiter. ``check_limiters`` holds the
+        limiters of checks with their own floor, by check name; such a check missing
+        from it uses the shared limiter.
+        """
+        config: InstanceConfig = instance.config
+
         self.instance: Instance = instance
         self.label: str = instance.label
         self.limiter: RateLimiter = limiter
+        self.check_limiters: dict[str, RateLimiter] = dict(check_limiters or {})
         self.run_once: bool = run_once
         self.notifier: Notifier = (
             notifier
             if notifier is not None
-            else Notifier(
-                [str(url) for url in instance.config.webhooks], instance.label
-            )
+            else Notifier([str(url) for url in config.webhooks], instance.label)
         )
 
         self._session_factory: Callable[[], AsyncSession] = session_factory
         self._sleep: Callable[[float], Awaitable[None]] = sleep
+        self._checks: list[Check] = [
+            check
+            for check in instance.service.checks
+            if check.requires is None or getattr(config, check.requires) is not None
+        ]
+        self._check_first: bool = (
+            config.check_before_claim
+            if config.check_before_claim is not None
+            else instance.service.check_before_claim
+        )
         self._priority: dict[str, int] = {
-            username: index for index, username in enumerate(instance.config.usernames)
+            username: index for index, username in enumerate(config.usernames)
         }
-        self._active: list[str] = list(instance.config.usernames)
+        self._active: list[str] = list(config.usernames)
         self._state: dict[str, Availability] = {}
+        self._streak: dict[str, int] = {}
         self._claim_failure_notified: set[str] = set()
         self._unconfirmed: set[str] = set()
         self._held: str | None = None
-        self._strikes: int = 0
+        self._strikes: dict[str, int] = {}
 
     @property
     def active(self) -> list[str]:
@@ -109,10 +151,14 @@ class InstanceRunner:
     async def run(self) -> None:
         """Run until the pass completes (run-once), the top name is claimed, or cancelled."""
         service_name: str = self.instance.service.name
+        mode: str = (
+            f", claiming enabled ({'check first' if self._check_first else 'claim first'})"
+            if self.instance.config.claim
+            else ""
+        )
 
         logger.info(
-            f"{self.label}: watching {len(self._active)} {service_name} username(s)"
-            f"{', claiming enabled' if self.instance.config.claim else ''}"
+            f"{self.label}: watching {len(self._active)} {service_name} username(s){mode}"
         )
 
         async with self._session_factory() as session:
@@ -155,7 +201,9 @@ class InstanceRunner:
                 if self.run_once and attempt >= MAX_RATE_LIMIT_RETRIES:
                     raise
 
-                self._rate_limited(service, e, "setting up", retrying=True)
+                self._rate_limited(
+                    service, e, "setting up", outcome="retrying after the pause"
+                )
             except Exception as e:
                 if self.run_once and attempt >= MAX_RATE_LIMIT_RETRIES:
                     raise
@@ -169,7 +217,7 @@ class InstanceRunner:
 
                 await self._sleep(pause)
             else:
-                self._strikes = 0
+                self._strikes[SHARED] = 0
 
                 return
 
@@ -212,7 +260,10 @@ class InstanceRunner:
             current: str | None = await service.current_username()
         except RateLimited as e:
             self._rate_limited(
-                service, e, "reading the current username", retrying=False
+                service,
+                e,
+                "reading the current username",
+                outcome="giving up for this cycle",
             )
 
             return None
@@ -223,7 +274,7 @@ class InstanceRunner:
 
             return None
 
-        self._strikes = 0
+        self._strikes[SHARED] = 0
 
         return current
 
@@ -249,9 +300,10 @@ class InstanceRunner:
             name for name in self._unconfirmed if self._priority[name] < rank
         }
 
-        for name in list(self._state):
+        for name in self._priority:
             if self._priority[name] >= rank:
-                del self._state[name]
+                self._state.pop(name, None)
+                self._streak.pop(name, None)
                 self._claim_failure_notified.discard(name)
 
         return replaced
@@ -287,52 +339,107 @@ class InstanceRunner:
                 return
 
     async def _process(self, service: Service[Any], username: str) -> None:
-        """Check one username and act on the result."""
-        result: Availability = await self._check(service, username)
-        previous: Availability | None = self._state.get(username)
+        """Check or claim one username, as the instance's mode says."""
+        if not self.instance.config.claim:
+            await self._watch(service, username)
+        elif (blocking := self._blocking(username)) is not None:
+            await self._watch(service, username, blocking=blocking)
+        elif self._check_first:
+            await self._check_then_claim(service, username)
+        else:
+            logger.debug(f"{self.label}: claiming @{username} on {service.name}")
 
-        if result is Availability.UNKNOWN:
+            await self._act_on_claim(
+                service,
+                username,
+                await self._claim(service, username, immediate=False),
+                checked=False,
+            )
+
+    async def _watch(
+        self, service: Service[Any], username: str, *, blocking: str | None = None
+    ) -> None:
+        """Run every check of a username and notify once confident it is available.
+
+        In run-once mode there are no later cycles to confirm a low-confidence
+        result in, so the name is re-checked now (``delay`` apart) until it is
+        confirmed, stopping at the first result that is not ``AVAILABLE``.
+        """
+        while True:
+            verdict: Verdict = await self._evaluate(service, username)
+            pending: bool = await self._report(
+                service, username, verdict, blocking=blocking
+            )
+
+            if not (self.run_once and pending):
+                return
+
+            await self._sleep(self.instance.config.delay)
+
+    async def _report(
+        self,
+        service: Service[Any],
+        username: str,
+        verdict: Verdict,
+        *,
+        blocking: str | None,
+    ) -> bool:
+        """Act on a verdict; return True while a low-confidence streak is pending."""
+        if verdict.availability is Availability.UNKNOWN:
             logger.debug(
                 f"{self.label}: availability of @{username} on {service.name} is unknown"
             )
 
-            return
+            return False
 
-        self._state[username] = result
+        if verdict.availability is Availability.UNAVAILABLE:
+            await self._seen_unavailable(service, username)
 
-        if result is Availability.UNAVAILABLE:
-            self._claim_failure_notified.discard(username)
-
-            log = (
-                logger.info
-                if previous is not Availability.UNAVAILABLE
-                else logger.debug
-            )
-            log(f"{self.label}: @{username} is unavailable on {service.name}")
-
-            if username in self._unconfirmed:
-                await self._resettle(service, username)
-
-            return
+            return False
 
         # Seen available again: an unconfirmed claim of this name did not go through.
         self._unconfirmed.discard(username)
 
-        blocking: str | None = self._blocking(username)
-
-        if self.instance.config.claim and blocking is None:
-            await self._claim_and_notify(service, username, previous)
-
-            return
-
-        if previous is Availability.AVAILABLE:
+        if self._state.get(username) is Availability.AVAILABLE:
             logger.debug(
                 f"{self.label}: @{username} is still available on {service.name}"
             )
 
-            return
+            return False
 
-        logger.success(f"{self.label}: @{username} is available on {service.name}")
+        if verdict.confidence is Confidence.RELIABLE:
+            await self._announce(service, username, blocking=blocking, weak=False)
+
+            return False
+
+        streak: int = self._streak.get(username, 0) + 1
+        needed: int = self.instance.config.confirmations
+
+        if streak < needed:
+            self._streak[username] = streak
+
+            logger.info(
+                f"{self.label}: @{username} looks available on {service.name} "
+                f"({streak} of {needed} low-confidence results in a row)"
+            )
+
+            return True
+
+        await self._announce(service, username, blocking=blocking, weak=True)
+
+        return False
+
+    async def _announce(
+        self, service: Service[Any], username: str, *, blocking: str | None, weak: bool
+    ) -> None:
+        """Record a name as available and send the ``AVAILABLE`` notification."""
+        self._state[username] = Availability.AVAILABLE
+        self._streak.pop(username, None)
+
+        logger.success(
+            f"{self.label}: @{username} is available on {service.name}"
+            f"{' (low confidence)' if weak else ''}"
+        )
 
         if blocking is not None:
             logger.warning(
@@ -340,7 +447,73 @@ class InstanceRunner:
                 f"@{blocking} is unconfirmed"
             )
 
-        await self._notify(Event.AVAILABLE, service, username)
+        await self._notify(Event.AVAILABLE, service, username, low_confidence=weak)
+
+    async def _seen_unavailable(
+        self, service: Service[Any], username: str, *, after_check: bool = False
+    ) -> None:
+        """Record a name as unavailable, ending its availability window.
+
+        ``after_check`` marks a claim that said so right after a check said the
+        name was available: that check's false positive.
+        """
+        previous: Availability | None = self._state.get(username)
+
+        self._state[username] = Availability.UNAVAILABLE
+        self._streak.pop(username, None)
+        self._claim_failure_notified.discard(username)
+
+        if after_check:
+            logger.info(
+                f"{self.label}: @{username} looked available on {service.name}, "
+                "but the claim says it is not"
+            )
+        else:
+            log = (
+                logger.info
+                if previous is not Availability.UNAVAILABLE
+                else logger.debug
+            )
+            log(f"{self.label}: @{username} is unavailable on {service.name}")
+
+        if username in self._unconfirmed:
+            await self._resettle(service, username)
+
+    async def _check_then_claim(self, service: Service[Any], username: str) -> None:
+        """Run the first check that is not skipped; claim the name if it is available."""
+        result: Availability | None = None
+
+        for check in self._checks:
+            if (result := await self._run_check(service, check, username)) is not None:
+                break
+
+        if result is None or result is Availability.UNKNOWN:
+            logger.debug(
+                f"{self.label}: availability of @{username} on {service.name} is unknown"
+            )
+
+            return
+
+        if result is Availability.UNAVAILABLE:
+            await self._seen_unavailable(service, username)
+
+            return
+
+        # Seen available again: an unconfirmed claim of this name did not go through.
+        self._unconfirmed.discard(username)
+
+        previous: Availability | None = self._state.get(username)
+        self._state[username] = Availability.AVAILABLE
+
+        log = logger.success if previous is not Availability.AVAILABLE else logger.info
+        log(f"{self.label}: @{username} is available on {service.name}; claiming")
+
+        await self._act_on_claim(
+            service,
+            username,
+            await self._claim(service, username, immediate=True),
+            checked=True,
+        )
 
     async def _resettle(self, service: Service[Any], username: str) -> None:
         """Settle an unconfirmed claim of a name now seen unavailable.
@@ -387,45 +560,144 @@ class InstanceRunner:
             Event.CLAIM_FAILED, service, username, detail="Taken by another account"
         )
 
-    async def _check(self, service: Service[Any], username: str) -> Availability:
-        """Query availability through the shared limiter; errors become UNKNOWN."""
+    async def _evaluate(self, service: Service[Any], username: str) -> Verdict:
+        """Run the instance's checks in order and combine their results.
+
+        The first ``UNAVAILABLE`` ends the run. Skipped checks count as ``UNKNOWN``.
+        """
+        reliable: bool = False
+        weak: bool = False
+
+        for check in self._checks:
+            result: Availability | None = await self._run_check(
+                service, check, username
+            )
+
+            if result is Availability.UNAVAILABLE:
+                return Verdict(Availability.UNAVAILABLE)
+
+            if result is Availability.AVAILABLE:
+                if check.confidence is Confidence.RELIABLE:
+                    reliable = True
+                else:
+                    weak = True
+
+        if reliable:
+            return Verdict(Availability.AVAILABLE, Confidence.RELIABLE)
+
+        if weak:
+            return Verdict(Availability.AVAILABLE, Confidence.WEAK)
+
+        return Verdict(Availability.UNKNOWN)
+
+    async def _run_check(
+        self, service: Service[Any], check: Check, username: str
+    ) -> Availability | None:
+        """Run one check; errors become ``UNKNOWN``, and None means it was skipped.
+
+        A check on the shared limiter waits for its slot and is retried after a
+        rate limit. A check with its own limiter runs only if a slot is free now,
+        and a rate limit pauses only that check.
+        """
+        own: RateLimiter | None = (
+            self.check_limiters.get(check.name)
+            if check.min_interval is not None
+            else None
+        )
+
+        if own is None:
+            return await self._query(service, check, username)
+
+        if not own.try_acquire():
+            logger.trace(
+                f"{self.label}: skipped the {check.name} check of @{username}; its "
+                "rate limit has no free slot"
+            )
+
+            return None
+
+        try:
+            result: Availability = await check.function(service, username)
+        except RateLimited as e:
+            self._rate_limited(
+                service,
+                e,
+                f"running the {check.name} check of @{username}",
+                outcome="skipping that check until then",
+                limiter=own,
+                key=check.name,
+                subject=f"{service.name}'s {check.name} check",
+            )
+
+            return None
+        except Exception as e:
+            logger.opt(exception=e).error(
+                f"{self.label}: the {check.name} check of @{username} on "
+                f"{service.name} failed"
+            )
+
+            return Availability.UNKNOWN
+
+        self._strikes[check.name] = 0
+
+        logger.trace(f"{self.label}: {check.name} check of @{username}: {result}")
+
+        return result
+
+    async def _query(
+        self, service: Service[Any], check: Check, username: str
+    ) -> Availability:
+        """Run a check through the shared limiter, retrying after rate limits."""
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             await self.limiter.acquire()
 
             try:
-                result: Availability = await service.check(username)
+                result: Availability = await check.function(service, username)
             except RateLimited as e:
                 self._rate_limited(
                     service,
                     e,
-                    f"checking @{username}",
-                    retrying=attempt < MAX_RATE_LIMIT_RETRIES,
+                    f"running the {check.name} check of @{username}",
+                    outcome=(
+                        "retrying after the pause"
+                        if attempt < MAX_RATE_LIMIT_RETRIES
+                        else "giving up for this cycle"
+                    ),
                 )
 
                 continue
             except Exception as e:
                 logger.opt(exception=e).error(
-                    f"{self.label}: failed to check @{username} on {service.name}"
+                    f"{self.label}: the {check.name} check of @{username} on "
+                    f"{service.name} failed"
                 )
 
                 return Availability.UNKNOWN
 
-            self._strikes = 0
+            self._strikes[SHARED] = 0
+
+            logger.trace(f"{self.label}: {check.name} check of @{username}: {result}")
 
             return result
 
         return Availability.UNKNOWN
 
     async def _claim(
-        self, service: Service[Any], username: str
-    ) -> ClaimResult | Unconfirmed:
-        """Claim through the shared limiter (skipping its floor).
+        self, service: Service[Any], username: str, *, immediate: bool
+    ) -> ClaimResult | Unconfirmed | None:
+        """Claim through the shared limiter.
 
-        Returns ``Unconfirmed`` when the claim raised and its outcome could not be
-        settled.
+        An ``immediate`` claim (one a check just found available) skips the floor;
+        a blind claim is paced like any query. Returns ``Unconfirmed`` when the
+        claim raised and its outcome could not be settled, and None when rate
+        limits outlasted every retry, so nothing was learned.
         """
+        acquire: Callable[[], Awaitable[None]] = (
+            self.limiter.acquire_claim if immediate else self.limiter.acquire
+        )
+
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
-            await self.limiter.acquire_claim()
+            await acquire()
 
             try:
                 result: ClaimResult = await service.claim(username)
@@ -434,7 +706,11 @@ class InstanceRunner:
                     service,
                     e,
                     f"claiming @{username}",
-                    retrying=attempt < MAX_RATE_LIMIT_RETRIES,
+                    outcome=(
+                        "retrying after the pause"
+                        if attempt < MAX_RATE_LIMIT_RETRIES
+                        else "giving up for this cycle"
+                    ),
                 )
 
                 continue
@@ -447,11 +723,11 @@ class InstanceRunner:
                     service, username, f"{type(e).__name__}: {e}"
                 )
 
-            self._strikes = 0
+            self._strikes[SHARED] = 0
 
             return result
 
-        return ClaimResult(success=False, detail="Rate limited")
+        return None
 
     async def _settle_claim(
         self, service: Service[Any], username: str, error: str
@@ -467,53 +743,32 @@ class InstanceRunner:
 
         if current is not None:
             if current.casefold() == username.casefold():
-                return ClaimResult(success=True, detail=f"Confirmed after {error}")
+                return ClaimResult(ClaimOutcome.CLAIMED, f"Confirmed after {error}")
 
-            return ClaimResult(success=False, detail=error)
+            return ClaimResult(ClaimOutcome.FAILED, error)
 
-        if await self._check(service, username) is Availability.AVAILABLE:
-            return ClaimResult(success=False, detail=error)
+        verdict: Verdict = await self._evaluate(service, username)
+
+        if verdict.availability is Availability.AVAILABLE:
+            return ClaimResult(ClaimOutcome.FAILED, error)
 
         return Unconfirmed(error)
 
-    def _rate_limited(
-        self, service: Service[Any], error: RateLimited, action: str, *, retrying: bool
+    async def _act_on_claim(
+        self,
+        service: Service[Any],
+        username: str,
+        result: ClaimResult | Unconfirmed | None,
+        *,
+        checked: bool,
     ) -> None:
-        """Pause the service and log the rate limit.
-
-        Strikes are counted per instance and reset only by this instance's own
-        successes, so another instance's healthy credentials cannot keep this one's
-        backoff from growing.
-        """
-        self._strikes += 1
-
-        pause: float = self.limiter.rate_limited(
-            error.retry_after, strikes=self._strikes
-        )
-        capped: str = (
-            f" (capped from the requested {error.retry_after:.0f}s)"
-            if error.retry_after is not None and error.retry_after > pause
-            else ""
-        )
-        outcome: str = (
-            "retrying after the pause" if retrying else "giving up for this cycle"
-        )
-
-        logger.warning(
-            f"{self.label}: rate limited by {service.name} while {action}; "
-            f"pausing {service.name} for {pause:.1f}s{capped}, {outcome}"
-        )
-
-    async def _claim_and_notify(
-        self, service: Service[Any], username: str, previous: Availability | None
-    ) -> None:
-        """Claim an available username, then notify of the outcome."""
-        log = logger.success if previous is not Availability.AVAILABLE else logger.info
-        log(f"{self.label}: @{username} is available on {service.name}; claiming")
-
-        result: ClaimResult | Unconfirmed = await self._claim(service, username)
+        """Update state and notify after a claim; ``checked`` if a check preceded it."""
+        if result is None:
+            return
 
         if isinstance(result, Unconfirmed):
+            first: bool = username not in self._unconfirmed
+
             self._unconfirmed.add(username)
 
             logger.warning(
@@ -522,39 +777,75 @@ class InstanceRunner:
                 "claimed until it is settled"
             )
 
-            if username not in self._claim_failure_notified:
-                self._claim_failure_notified.add(username)
-
+            if first:
                 await self._notify(
                     Event.CLAIM_UNCONFIRMED, service, username, detail=result.detail
                 )
 
             return
 
-        if not result.success:
-            logger.warning(
-                f"{self.label}: failed to claim @{username} on {service.name}"
-                f"{f': {result.detail}' if result.detail else ''}"
-            )
-
-            if username not in self._claim_failure_notified:
-                self._claim_failure_notified.add(username)
-
-                await self._notify(
-                    Event.CLAIM_FAILED, service, username, detail=result.detail
+        match result.outcome:
+            case ClaimOutcome.UNAVAILABLE:
+                await self._seen_unavailable(service, username, after_check=checked)
+            case ClaimOutcome.FAILED:
+                logger.error(
+                    f"{self.label}: failed to claim @{username} on {service.name}"
+                    f"{f': {result.detail}' if result.detail else ''}"
                 )
 
-            return
+                if username not in self._claim_failure_notified:
+                    self._claim_failure_notified.add(username)
 
-        replaced: str | None = self._hold(username)
+                    await self._notify(
+                        Event.CLAIM_FAILED, service, username, detail=result.detail
+                    )
+            case ClaimOutcome.CLAIMED:
+                replaced: str | None = self._hold(username)
 
-        logger.success(
-            f"{self.label}: claimed @{username} on {service.name}"
-            f"{f', replacing @{replaced}' if replaced else ''}"
+                logger.success(
+                    f"{self.label}: claimed @{username} on {service.name}"
+                    f"{f', replacing @{replaced}' if replaced else ''}"
+                )
+
+                await self._notify(
+                    Event.CLAIMED,
+                    service,
+                    username,
+                    detail=result.detail,
+                    replaced=replaced,
+                )
+
+    def _rate_limited(
+        self,
+        service: Service[Any],
+        error: RateLimited,
+        action: str,
+        *,
+        outcome: str,
+        limiter: RateLimiter | None = None,
+        key: str = SHARED,
+        subject: str | None = None,
+    ) -> None:
+        """Pause a limiter (the service's shared one by default) and log the rate limit.
+
+        Strikes are counted per instance and per limiter, and reset only by this
+        instance's own successes through it, so another instance's healthy
+        credentials cannot keep this one's backoff from growing.
+        """
+        self._strikes[key] = self._strikes.get(key, 0) + 1
+
+        pause: float = (limiter or self.limiter).rate_limited(
+            error.retry_after, strikes=self._strikes[key]
+        )
+        capped: str = (
+            f" (capped from the requested {error.retry_after:.0f}s)"
+            if error.retry_after is not None and error.retry_after > pause
+            else ""
         )
 
-        await self._notify(
-            Event.CLAIMED, service, username, detail=result.detail, replaced=replaced
+        logger.warning(
+            f"{self.label}: rate limited by {service.name} while {action}; "
+            f"pausing {subject or service.name} for {pause:.1f}s{capped}, {outcome}"
         )
 
     async def _notify(
@@ -565,11 +856,17 @@ class InstanceRunner:
         *,
         detail: str | None = None,
         replaced: str | None = None,
+        low_confidence: bool = False,
     ) -> None:
         """Send a notification; failures are logged and never interrupt the loop."""
         try:
             await self.notifier.send(
-                event, service, username, detail=detail, replaced=replaced
+                event,
+                service,
+                username,
+                detail=detail,
+                replaced=replaced,
+                low_confidence=low_confidence,
             )
         except Exception as e:
             logger.opt(exception=e).error(

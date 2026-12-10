@@ -279,6 +279,26 @@
           "title": "Claim",
           "type": "boolean"
         },
+        "check_before_claim": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With claim = true: check that a name is available before claiming it (true),\nor try to claim it straight away (false). Leave unset for the service's default.",
+          "title": "Check Before Claim"
+        },
+        "confirmations": {
+          "default": 3,
+          "description": "Times in a row a name must look available before you are notified, when\nonly low-confidence checks (such as a missing profile page) can see it.",
+          "minimum": 1,
+          "title": "Confirmations",
+          "type": "integer"
+        },
         "delay": {
           "description": "Seconds to wait between username queries.",
           "minimum": 0,

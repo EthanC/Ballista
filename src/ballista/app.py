@@ -115,9 +115,20 @@ class Ballista:
             instance.service.slug: RateLimiter(instance.service.min_interval)
             for instance in instances
         }
+        check_limiters: dict[str, dict[str, RateLimiter]] = {
+            instance.service.slug: {
+                check.name: RateLimiter(check.min_interval)
+                for check in instance.service.checks
+                if check.min_interval is not None
+            }
+            for instance in instances
+        }
         runners: list[InstanceRunner] = [
             InstanceRunner(
-                instance, limiters[instance.service.slug], run_once=settings.run_once
+                instance,
+                limiters[instance.service.slug],
+                check_limiters=check_limiters[instance.service.slug],
+                run_once=settings.run_once,
             )
             for instance in instances
         ]

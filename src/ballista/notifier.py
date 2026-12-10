@@ -65,6 +65,7 @@ def build_message(
     timestamp: datetime,
     detail: str | None = None,
     replaced: str | None = None,
+    low_confidence: bool = False,
 ) -> Webhook:
     """Build a Components v2 message for one event, addressed to one webhook.
 
@@ -78,12 +79,18 @@ def build_message(
         detail: Optional reason, e.g. why a claim failed. Shown in full unless it
             exceeds ``MAX_DETAIL_LENGTH`` characters once escaped.
         replaced: For ``CLAIMED``, the lower-priority name this claim replaces.
+        low_confidence: For ``AVAILABLE``, no reliable check confirmed it.
     """
     name: str = service.name
     handle: str = Markdown.bold(f"@{escape(username)}")
     body: str
 
     match event:
+        case Event.AVAILABLE if low_confidence:
+            body = f"{handle} looks available on {escape(name)}.\n" + Markdown.subtext(
+                "Low confidence: no reliable check could confirm it, so it may "
+                "be reserved or held back."
+            )
         case Event.AVAILABLE:
             body = f"{handle} is available on {escape(name)}."
         case Event.CLAIMED:
@@ -92,13 +99,12 @@ def build_message(
             if replaced:
                 body += f" It replaces @{escape(replaced)}."
         case Event.CLAIM_FAILED:
-            body = f"{handle} is available on {escape(name)}, but claiming it failed."
-
+            body = f"Failed to claim {handle} on {escape(name)}."
         case Event.CLAIM_UNCONFIRMED:
             body = (
-                f"{handle} was available on {escape(name)}, but the claim did not "
-                "complete cleanly and its outcome is unknown. Lower-priority names "
-                "will not be claimed until it is settled."
+                f"The claim of {handle} on {escape(name)} did not complete cleanly "
+                "and its outcome is unknown. Lower-priority names will not be "
+                "claimed until it is settled."
             )
 
     if detail:
@@ -198,6 +204,7 @@ class Notifier:
         *,
         detail: str | None = None,
         replaced: str | None = None,
+        low_confidence: bool = False,
     ) -> None:
         """Send one event to every webhook concurrently."""
         if not self.webhooks:
@@ -217,6 +224,7 @@ class Notifier:
                         timestamp,
                         detail,
                         replaced,
+                        low_confidence,
                     )
                 )
 
@@ -230,6 +238,7 @@ class Notifier:
         timestamp: datetime,
         detail: str | None,
         replaced: str | None,
+        low_confidence: bool,
     ) -> None:
         """Build and send one message, logging instead of raising on failure."""
         try:
@@ -242,6 +251,7 @@ class Notifier:
                 timestamp=timestamp,
                 detail=detail,
                 replaced=replaced,
+                low_confidence=low_confidence,
             )
 
             await message.execute_async(request_policy=self.request_policy)

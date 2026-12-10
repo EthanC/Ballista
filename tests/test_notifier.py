@@ -64,14 +64,14 @@ def container_of(message: Webhook) -> Container:
         (
             Event.CLAIM_FAILED,
             "### Claim Failed",
-            "**@foo\\_bar** is available on Fake, but claiming it failed.",
+            "Failed to claim **@foo\\_bar** on Fake.",
         ),
         (
             Event.CLAIM_UNCONFIRMED,
             "### Claim Unconfirmed",
-            "**@foo\\_bar** was available on Fake, but the claim did not complete "
-            "cleanly and its outcome is unknown. Lower-priority names will not be "
-            "claimed until it is settled.",
+            "The claim of **@foo\\_bar** on Fake did not complete cleanly and its "
+            "outcome is unknown. Lower-priority names will not be claimed until it "
+            "is settled.",
         ),
     ],
 )
@@ -154,6 +154,24 @@ def test_short_detail_is_shown_in_full(service: FakeService) -> None:
     )
 
     assert texts(container_of(message))[1].endswith(f"*{escape(detail)}*")
+
+
+def test_low_confidence_availability_is_marked(service: FakeService) -> None:
+    message: Webhook = build_message(
+        URL,
+        Event.AVAILABLE,
+        service,
+        "foo_bar",
+        instance="fake#1",
+        timestamp=WHEN,
+        low_confidence=True,
+    )
+
+    assert texts(container_of(message))[1] == (
+        "**@foo\\_bar** looks available on Fake.\n"
+        "-# Low confidence: no reliable check could confirm it, so it may be "
+        "reserved or held back."
+    )
 
 
 def test_icon_becomes_a_thumbnail(

@@ -67,12 +67,14 @@ webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
 delay = 30
 ```
 
-| Key         | Required | Description                                                                      |
-| ----------- | -------- | -------------------------------------------------------------------------------- |
-| `usernames` | Yes      | Usernames to watch, most wanted first.                                           |
-| `delay`     | Yes      | Seconds between checks. Ballista slows down further if the service requires it. |
-| `webhooks`  | No       | Discord Webhook URLs to notify.                                                  |
-| `claim`     | No       | Claim names as soon as they are available, where supported. Defaults to `false`. |
+| Key                  | Required | Description                                                                                                                          |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `usernames`          | Yes      | Usernames to watch, most wanted first.                                                                                               |
+| `delay`              | Yes      | Seconds between checks. Ballista slows down further if the service requires it.                                                      |
+| `webhooks`           | No       | Discord Webhook URLs to notify.                                                                                                      |
+| `claim`              | No       | Claim names as soon as they are available, where supported. Defaults to `false`.                                                     |
+| `check_before_claim` | No       | With `claim`, check that a name is available before trying to claim it. Defaults to the service's choice.                            |
+| `confirmations`      | No       | Times in a row a name must look available before you are notified, when it can only be checked with low confidence. Defaults to `3`. |
 
 Some services need extra keys, such as login credentials. Ballista checks the whole file at startup and lists anything it doesn't accept.
 
@@ -80,11 +82,13 @@ For completion and validation in your editor, keep the `#:schema` line from `con
 
 Logs and notifications refer to each block as `<service>#<n>`, numbered from 1 in file order (for example `github#2` is the second `github` block).
 
-**How claiming works:** when Ballista claims a name, it stops watching every name listed after it. Names listed before it are still watched, and if one becomes available, Ballista claims it instead. Once the first name is claimed, that block is done.
+**How claiming works:** Ballista tries to claim each name straight away rather than checking it first, which saves requests and time (some services check first because a failed claim costs something there; `check_before_claim` overrides that). When Ballista claims a name, it stops watching every name listed after it. Names listed before it are still watched, and if one becomes available, Ballista claims it instead. Once the first name is claimed, that block is done.
 
 **After a restart**, Ballista asks the service which name the account already holds and picks up from there. If the service can't tell it, Ballista logs a warning and watches every name again; remove the claimed name and everything after it from `usernames` to be safe.
 
-You get a notification when a name becomes available, is claimed, or fails to claim; not on every check.
+You get a notification when a name becomes available, is claimed, or fails to claim; not on every check. With claiming on, you hear about claims rather than availability.
+
+Where it can, Ballista checks a name more than one way and stays quiet if any check says it is taken. A name that only low-confidence checks can see (a missing profile page can also mean a suspended account) is reported once it has looked available `confirmations` times in a row, marked as low confidence; with `RUN_ONCE`, it is re-checked right away instead.
 
 ### Environment Variables
 

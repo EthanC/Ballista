@@ -1,19 +1,114 @@
 """The Service base class that every service module subclasses."""
 
+import inspect
 import re
 import time
-from abc import ABC, abstractmethod
+from abc import ABC
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from itertools import pairwise
 from math import isfinite
 from typing import Any, ClassVar
 
 from niquests import AsyncSession, Response
 
 from ballista.config import InstanceConfig
-from ballista.models import Availability, ClaimResult
+from ballista.models import Availability, ClaimResult, Confidence
 
+type CheckFunction = Callable[[Any, str], Awaitable[Availability]]
+"""A check method: ``async def name(self, username: str) -> Availability``."""
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    """One way a service checks a username, declared with ``@check``."""
+
+    name: str
+    """The method's name, shown in logs."""
+
+    confidence: Confidence
+    """How far an ``AVAILABLE`` answer from this check can be trusted on its own."""
+
+    min_interval: float | None
+    """The check's own rate-limit floor, in seconds, or None to share the service's.
+
+    A check with its own floor gets its own limiter (shared by every instance of the
+    service): its rate limits pause only it, and while it is paused or its slot is
+    not free the runner skips it instead of waiting.
+    """
+
+    requires: str | None
+    """Config field that must be set (not None) for the check to run, e.g. a
+    credential; None when the check always runs."""
+
+    function: CheckFunction
+    """The method itself, called as ``function(service, username)``."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Declaration:
+    """What ``@check`` recorded about a method, until its class is created."""
+
+    confidence: Confidence
+    min_interval: float | None
+    requires: str | None
+
+
+_declared: dict[CheckFunction, _Declaration] = {}
 _registry: dict[str, type[Service[Any]]] = {}
+
+
+def check[F: CheckFunction](
+    confidence: Confidence,
+    *,
+    min_interval: float | None = None,
+    requires: str | None = None,
+) -> Callable[[F], F]:
+    """Declare a ``Service`` method as one of the service's availability checks.
+
+    Declare checks most reliable first: the runner runs them in that order. The
+    method stays an ordinary method.
+
+    Args:
+        confidence: ``RELIABLE`` for a structured API answer, ``WEAK`` for a status
+            code or a scraped page.
+        min_interval: The check's own rate-limit floor, for an endpoint limited
+            far harder than the rest of the service. None shares the service's.
+        requires: Name of a config field (usually a credential) that must be set
+            for the check to run on an instance.
+
+    Raises:
+        TypeError: An argument is invalid.
+    """
+    if not isinstance(confidence, Confidence):
+        raise TypeError(f"@check confidence must be a Confidence, not {confidence!r}")
+
+    if min_interval is not None and (
+        isinstance(min_interval, bool)
+        or not isinstance(min_interval, int | float)
+        or min_interval < 0
+    ):
+        raise TypeError(
+            f"@check min_interval must be a non-negative number, not {min_interval!r}"
+        )
+
+    def decorate(function: F) -> F:
+        # Test a copy: narrowing ``function`` itself would lose its type F.
+        target: object = function
+
+        if not inspect.iscoroutinefunction(target):
+            raise TypeError(
+                f"@check method {getattr(target, '__qualname__', target)!s} "
+                "must be an async function"
+            )
+
+        _declared[function] = _Declaration(confidence, min_interval, requires)
+
+        return function
+
+    return decorate
 
 
 class Service[C: InstanceConfig = InstanceConfig](ABC):
@@ -22,10 +117,10 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
     Concrete subclasses register themselves by ``slug`` when their module is imported.
     One instance is created per configured instance, each with its own HTTP session.
 
-    Subclasses must define ``slug``, ``name``, ``min_interval`` and ``check()``. Override
-    ``claim()`` to support claiming, together with ``current_username()``;
-    ``supports_claim`` is derived from that override.
-    Raise ``RateLimited`` from ``check()``/``claim()`` when the service pushes back;
+    Subclasses must define ``slug``, ``name``, ``min_interval`` and at least one
+    ``@check`` method. Override ``claim()`` to support claiming, together with
+    ``current_username()``; ``supports_claim`` is derived from that override.
+    Raise ``RateLimited`` from a check or ``claim()`` when the service pushes back;
     never sleep and retry inside a service.
     """
 
@@ -36,7 +131,11 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
     """Display name, e.g. ``"X"``."""
 
     min_interval: ClassVar[float]
-    """Rate-limit floor: minimum seconds between queries, shared by all instances."""
+    """Rate-limit floor: minimum seconds between queries, shared by all instances.
+
+    Applies to every check without its own ``min_interval``, and to claims and
+    account lookups.
+    """
 
     color: ClassVar[str | None] = None
     """Notification accent color as a hex string, e.g. ``"1D9BF0"``."""
@@ -59,6 +158,18 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
     """``username_pattern`` in words, shown in the startup error log, e.g.
     ``"1-39 letters, digits or single hyphens"``."""
 
+    check_before_claim: ClassVar[bool] = False
+    """Check a name before claiming it, instead of claiming blindly.
+
+    Set it only when a blind claim is costly (a rejected attempt counts against a
+    change quota, repeated rejections lock the account, or the claim endpoint is
+    limited far harder than the checks), with a comment saying why. Instances can
+    override it with their ``check_before_claim`` key.
+    """
+
+    checks: ClassVar[tuple[Check, ...]] = ()
+    """The service's ``@check`` methods, most reliable first. Set automatically."""
+
     supports_claim: ClassVar[bool] = False
     """True when the subclass overrides ``claim()``. Set automatically."""
 
@@ -71,7 +182,19 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
         """Validate and register concrete subclasses by slug."""
         super().__init_subclass__(**kwargs)
 
-        if _is_abstract(cls):
+        checks: tuple[Check, ...] = _collect_checks(cls)
+
+        # Transitional: a service still defining a plain check() runs it as its one
+        # RELIABLE check, as before checks were declared with @check.
+        if not checks and inspect.iscoroutinefunction(
+            legacy := getattr(cls, "check", None)
+        ):
+            checks = (Check("check", Confidence.RELIABLE, None, None, legacy),)
+
+        # An intermediate base (shared checks or helpers) defines none of these.
+        if _is_abstract(cls) or not any(
+            hasattr(cls, attribute) for attribute in ("slug", "name", "min_interval")
+        ):
             return
 
         missing: list[str] = [
@@ -116,12 +239,20 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
                 "regular expression"
             )
 
+        if not isinstance(cls.check_before_claim, bool):
+            raise TypeError(
+                f"Service {cls.__qualname__}.check_before_claim must be a bool"
+            )
+
+        _validate_checks(cls, checks)
+
         if (existing := _registry.get(cls.slug)) is not None:
             raise TypeError(
                 f"Service slug '{cls.slug}' is used by both "
                 f"{existing.__module__}.{existing.__qualname__} and {cls.__module__}.{cls.__qualname__}"
             )
 
+        cls.checks = checks
         cls.supports_claim = cls.claim is not Service.claim
 
         if cls.supports_claim and cls.current_username is Service.current_username:
@@ -129,20 +260,16 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
                 f"Service {cls.__qualname__} overrides claim() and must also "
                 "override current_username()"
             )
+
         _registry[cls.slug] = cls
-
-    @abstractmethod
-    async def check(self, username: str) -> Availability:
-        """Report whether ``username`` is available.
-
-        Return ``UNKNOWN`` when the response is ambiguous. Raise ``RateLimited`` on a
-        rate-limit signal. Any other exception is logged and treated as ``UNKNOWN``.
-        """
 
     async def claim(self, username: str) -> ClaimResult:
         """Claim ``username`` for the configured account.
 
-        Override to support claiming. Raise ``RateLimited`` on a rate-limit signal.
+        Override to support claiming. Return ``CLAIMED``, ``UNAVAILABLE`` only when
+        the service positively said the name is taken or not registrable, or
+        ``FAILED`` for any other rejection. Raise ``RateLimited`` on a rate-limit
+        signal; let unexpected errors raise, so the runner settles the outcome.
         """
         raise NotImplementedError(f"{self.name} does not support claiming")
 
@@ -234,6 +361,75 @@ def _parse_iso_wait(value: str, now: float) -> float | None:
         when = when.replace(tzinfo=UTC)
 
     return max(0.0, when.timestamp() - now)
+
+
+def _collect_checks(cls: type) -> tuple[Check, ...]:
+    """Find the ``@check`` methods of ``cls`` and its bases, in declaration order.
+
+    A subclass that redefines a check's method without ``@check`` removes it.
+    """
+    found: dict[str, Check] = {}
+
+    for klass in reversed(cls.__mro__):
+        for attribute, value in vars(klass).items():
+            if not inspect.isfunction(value):
+                continue
+
+            if (declaration := _declared.get(value)) is None:
+                found.pop(attribute, None)
+
+                continue
+
+            found[attribute] = Check(
+                attribute,
+                declaration.confidence,
+                declaration.min_interval,
+                declaration.requires,
+                value,
+            )
+
+    return tuple(found.values())
+
+
+def _validate_checks(cls: type[Service[Any]], checks: tuple[Check, ...]) -> None:
+    """Enforce the rules for a concrete service's checks.
+
+    Raises:
+        TypeError: No checks, checks out of order, a ``requires`` field the config
+            model lacks, or no check that runs without credentials.
+    """
+    if not checks:
+        raise TypeError(
+            f"Service {cls.__qualname__} must declare at least one @check method"
+        )
+
+    for earlier, later in pairwise(checks):
+        if (
+            earlier.confidence is Confidence.WEAK
+            and later.confidence is Confidence.RELIABLE
+        ):
+            raise TypeError(
+                f"Service {cls.__qualname__} must declare its checks most reliable "
+                f"first: {later.name} ({later.confidence}) follows {earlier.name} "
+                f"({earlier.confidence})"
+            )
+
+    for declared in checks:
+        if (
+            declared.requires is not None
+            and declared.requires not in cls.config_model.model_fields
+        ):
+            raise TypeError(
+                f"Service {cls.__qualname__}.{declared.name} requires "
+                f"'{declared.requires}', which {cls.config_model.__qualname__} "
+                "does not define"
+            )
+
+    if all(declared.requires is not None for declared in checks):
+        raise TypeError(
+            f"Service {cls.__qualname__} needs a check that runs without "
+            "credentials (one without requires)"
+        )
 
 
 def _is_abstract(cls: type) -> bool:

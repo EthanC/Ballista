@@ -66,6 +66,14 @@ class InstanceConfig(BaseModel):
     claim: bool = False
     """Claim usernames as soon as they are found available."""
 
+    check_before_claim: bool | None = None
+    """With claim = true: check that a name is available before claiming it (true),
+    or try to claim it straight away (false). Leave unset for the service's default."""
+
+    confirmations: Annotated[int, Field(ge=1)] = 3
+    """Times in a row a name must look available before you are notified, when
+    only low-confidence checks (such as a missing profile page) can see it."""
+
     delay: Annotated[float, Field(ge=0, allow_inf_nan=False)]
     """Seconds to wait between username queries."""
 
@@ -272,6 +280,11 @@ def _warn(instance: Instance) -> None:
         logger.warning(
             f"{instance.location}.delay: {config.delay:g}s is below {service.name}'s rate limit; "
             f"queries will be spaced at least {service.min_interval:g}s apart"
+        )
+
+    if config.check_before_claim is not None and not config.claim:
+        logger.warning(
+            f"{instance.location}.check_before_claim: has no effect without claim = true"
         )
 
     if not config.webhooks:

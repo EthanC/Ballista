@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 
 from ballista.config import ConfigError, Instance, load_config, parse_config
-from ballista.models import Availability
+from ballista.models import Availability, Confidence
 from ballista.services import registry
-from ballista.services.base import Service
+from ballista.services.base import Service, check
 from tests.conftest import FakeConfig, FakeService, NoClaimService
 
 
@@ -198,7 +198,8 @@ def patterned() -> type[Service]:
         username_pattern = re.compile(r"[a-z]+")
         username_rule = "lowercase letters"
 
-        async def check(self, username: str) -> Availability:
+        @check(Confidence.WEAK)
+        async def profile(self, username: str) -> Availability:
             return Availability.UNKNOWN
 
     return Patterned
@@ -365,3 +366,45 @@ def test_warnings_for_low_delay_and_missing_webhooks(
         "services.fake[0].delay: 0.5s is below Fake's rate limit"
     )
     assert warnings[1].startswith("services.fake[0]: no webhooks configured")
+
+
+def test_claim_mode_and_confirmations_defaults() -> None:
+    instance: Instance = parse_config(
+        {"services": {"fake": {"usernames": ["a"], "delay": 1}}}, registry()
+    )[0]
+
+    assert instance.config.check_before_claim is None
+    assert instance.config.confirmations == 3
+
+
+def test_confirmations_must_be_positive() -> None:
+    errors: list[str] = errors_for(
+        {"services": {"fake": {"usernames": ["a"], "delay": 1, "confirmations": 0}}}
+    )
+
+    assert errors == [
+        "services.fake.confirmations: Input should be greater than or equal to 1 "
+        "(got 0)"
+    ]
+
+
+def test_warning_for_check_before_claim_without_claim(
+    logs: list[tuple[str, str]],
+) -> None:
+    parse_config(
+        {
+            "services": {
+                "fake": {
+                    "usernames": ["a"],
+                    "delay": 5,
+                    "webhooks": ["https://discord.com/api/webhooks/1/abc"],
+                    "check_before_claim": False,
+                }
+            }
+        },
+        registry(),
+    )
+
+    assert [message for level, message in logs if level == "WARNING"] == [
+        "services.fake.check_before_claim: has no effect without claim = true"
+    ]

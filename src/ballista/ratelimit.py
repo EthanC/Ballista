@@ -35,6 +35,8 @@ class RateLimiter:
       are counted by each caller, so one instance's success never resets another's
       backoff; only the pause is shared.
     * Claims: ``acquire_claim()`` skips the floor but waits out an active pause.
+    * Optional queries: ``try_acquire()`` takes a slot only if one is free now, for
+      a check with its own limiter that is skipped rather than waited for.
 
     ``clock``, ``sleep`` and ``jitter`` are injectable so tests run without real waits.
     """
@@ -76,6 +78,21 @@ class RateLimiter:
             await self._wait_until(lambda: max(self._next_slot, self._paused_until))
 
             self._next_slot = self._clock() + self.min_interval
+
+    def try_acquire(self) -> bool:
+        """Take the next query slot if it is free now; never wait.
+
+        Returns False, taking nothing, while the service is paused, the floor has
+        not passed, or another caller is waiting for a slot.
+        """
+        now: float = self._clock()
+
+        if self._lock.locked() or max(self._next_slot, self._paused_until) > now:
+            return False
+
+        self._next_slot = now + self.min_interval
+
+        return True
 
     async def acquire_claim(self) -> None:
         """Wait out an active pause, skipping the floor (claims are time-critical).

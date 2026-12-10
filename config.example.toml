@@ -20,9 +20,17 @@
 #              services that support claiming, none yet).
 #   delay      Seconds between username queries. The service's own rate limit
 #              always wins if it is stricter.
+#   confirmations
+#              Times in a row a name must look available before you are notified,
+#              when only low-confidence checks (e.g. a missing profile page) can
+#              see it (default 3). Such notifications are marked low confidence.
+#   check_before_claim
+#              With claim = true: check a name before trying to claim it (true), or
+#              claim straight away (false). Unset: the service's default, which is
+#              to claim straight away unless a failed claim costs something there.
 #
 # When claim = true, claiming the name at position i drops it and every name after
-# it; names before it keep being checked and are claimed if they free up, replacing
+# it; names before it keep being tried and are claimed if they free up, replacing
 # the earlier claim. The instance stops once its first name is claimed.
 #
 # Services may accept extra keys (e.g. credentials); see the service's docs.

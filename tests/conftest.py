@@ -11,11 +11,11 @@ from loguru import logger
 from niquests import AsyncSession, Response
 
 from ballista.config import Instance, InstanceConfig, parse_config
-from ballista.models import Availability, ClaimResult
+from ballista.models import Availability, ClaimOutcome, ClaimResult, Confidence
 from ballista.notifier import Event, Notifier
 from ballista.ratelimit import RateLimiter
 from ballista.services import base, discover, registry
-from ballista.services.base import Service
+from ballista.services.base import Service, check
 
 # Register the shipped services before any test snapshots the registry. A module
 # first imported inside a test would be unregistered after it and, being cached,
@@ -70,7 +70,7 @@ class Script:
         """Record a claim and return (or raise) the next scripted outcome."""
         self.calls.append(("claim", username))
 
-        return _next(self.claims.get(username), ClaimResult(success=True))
+        return _next(self.claims.get(username), ClaimResult(ClaimOutcome.CLAIMED))
 
     def count(self, kind: str) -> int:
         """Number of recorded calls of ``kind``."""
@@ -97,13 +97,18 @@ class FakeConfig(InstanceConfig):
 
 
 class FakeService(Service[FakeConfig]):
-    """Scriptable service with claim support."""
+    """Scriptable service with claim support and one RELIABLE check.
+
+    Checks before claiming by default, so a claim follows an ``AVAILABLE`` check;
+    instances override that with ``check_before_claim = false``.
+    """
 
     slug = "fake"
     name = "Fake"
     min_interval = 1.0
     color = "5865F2"
     config_model = FakeConfig
+    check_before_claim = True
 
     script: ClassVar[Script] = Script()
 
@@ -114,7 +119,8 @@ class FakeService(Service[FakeConfig]):
         if self.script.setups and (step := self.script.setups.pop(0)) is not None:
             raise step
 
-    async def check(self, username: str) -> Availability:
+    @check(Confidence.RELIABLE)
+    async def lookup(self, username: str) -> Availability:
         """Return the next scripted availability."""
         return self.script.check(username)
 
@@ -140,7 +146,8 @@ class NoClaimService(Service):
     name = "No Claim"
     min_interval = 10.0
 
-    async def check(self, username: str) -> Availability:
+    @check(Confidence.WEAK)
+    async def profile(self, username: str) -> Availability:
         """Everything is taken."""
         return Availability.UNAVAILABLE
 
@@ -175,6 +182,8 @@ class RecordingNotifier(Notifier):
         self.script: Script = script
         self.fail: bool = fail
         self.events: list[tuple[Event, str, str | None, str | None]] = []
+        self.low_confidence: list[str] = []
+        """Usernames of the AVAILABLE events sent marked low confidence, in order."""
 
     async def send(
         self,
@@ -184,10 +193,14 @@ class RecordingNotifier(Notifier):
         *,
         detail: str | None = None,
         replaced: str | None = None,
+        low_confidence: bool = False,
     ) -> None:
         """Record the event (and optionally fail)."""
         self.script.calls.append(("notify", str(event), username))
         self.events.append((event, username, detail, replaced))
+
+        if low_confidence:
+            self.low_confidence.append(username)
 
         if self.fail:
             raise RuntimeError("notifier down")

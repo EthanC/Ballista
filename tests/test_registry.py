@@ -6,15 +6,16 @@ from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from textwrap import dedent
+from typing import Any
 
 import pytest
 from niquests import Response
 
 import ballista.services
-from ballista.models import Availability, ClaimResult
+from ballista.models import Availability, ClaimOutcome, ClaimResult, Confidence
 from ballista.services import discover, registry
-from ballista.services.base import Service
-from tests.conftest import FakeService, NoClaimService
+from ballista.services.base import Service, check
+from tests.conftest import FakeConfig, FakeService, NoClaimService
 
 
 def test_registry_contains_conftest_services() -> None:
@@ -36,15 +37,16 @@ def test_discover_imports_service_modules(
     (tmp_path / "demo.py").write_text(
         dedent(
             """
-            from ballista.models import Availability
-            from ballista.services.base import Service
+            from ballista.models import Availability, Confidence
+            from ballista.services.base import Service, check
 
             class Demo(Service):
                 slug = "demo"
                 name = "Demo"
                 min_interval = 2
 
-                async def check(self, username):
+                @check(Confidence.WEAK)
+                async def profile(self, username):
                     return Availability.UNKNOWN
             """
         ),
@@ -71,7 +73,8 @@ def test_duplicate_slug_raises() -> None:
             name = "Duplicate"
             min_interval = 1
 
-            async def check(self, username: str) -> Availability:
+            @check(Confidence.WEAK)
+            async def profile(self, username: str) -> Availability:
                 return Availability.UNKNOWN
 
 
@@ -81,7 +84,8 @@ def test_missing_class_attributes_raise() -> None:
         class Incomplete(Service):
             slug = "incomplete"
 
-            async def check(self, username: str) -> Availability:
+            @check(Confidence.WEAK)
+            async def profile(self, username: str) -> Availability:
                 return Availability.UNKNOWN
 
 
@@ -108,28 +112,34 @@ def test_missing_class_attributes_raise() -> None:
             {"slug": "x", "name": "X", "min_interval": 1, "username_pattern": "[a-z]+"},
             "username_pattern must be a compiled regular expression",
         ),
+        (
+            {"slug": "x", "name": "X", "min_interval": 1, "check_before_claim": "yes"},
+            "check_before_claim must be a bool",
+        ),
     ],
 )
 def test_invalid_class_attributes_raise(
     attributes: dict[str, object], message: str
 ) -> None:
-    async def check(self: Service, username: str) -> Availability:
+    @check(Confidence.WEAK)
+    async def profile(self: Service, username: str) -> Availability:
         return Availability.UNKNOWN
 
     with pytest.raises(TypeError, match=message):
-        type("Invalid", (Service,), {**attributes, "check": check})
+        type("Invalid", (Service,), {**attributes, "profile": profile})
 
 
 def test_abstract_subclasses_are_not_registered() -> None:
     class Base(Service):
-        """An intermediate base without check() or slug."""
+        """An intermediate base without checks or slug."""
 
     class Concrete(Base):
         slug = "concrete"
         name = "Concrete"
         min_interval = 1
 
-        async def check(self, username: str) -> Availability:
+        @check(Confidence.WEAK)
+        async def profile(self, username: str) -> Availability:
             return Availability.UNKNOWN
 
     assert Base not in registry().values()
@@ -220,8 +230,138 @@ def test_claim_requires_current_username() -> None:
             name = "Claimer"
             min_interval = 1
 
-            async def check(self, username: str) -> Availability:
+            @check(Confidence.WEAK)
+            async def profile(self, username: str) -> Availability:
                 return Availability.UNKNOWN
 
             async def claim(self, username: str) -> ClaimResult:
-                return ClaimResult(success=True)
+                return ClaimResult(ClaimOutcome.CLAIMED)
+
+
+def test_checks_are_collected_in_declaration_order() -> None:
+    class Ordered(Service):
+        slug = "ordered"
+        name = "Ordered"
+        min_interval = 1
+
+        @check(Confidence.RELIABLE, min_interval=60)
+        async def api(self, username: str) -> Availability:
+            return Availability.UNKNOWN
+
+        @check(Confidence.WEAK)
+        async def page(self, username: str) -> Availability:
+            return Availability.UNKNOWN
+
+    assert [(c.name, c.confidence, c.min_interval) for c in Ordered.checks] == [
+        ("api", Confidence.RELIABLE, 60),
+        ("page", Confidence.WEAK, None),
+    ]
+    assert Ordered.check_before_claim is False
+
+
+def test_checks_are_inherited_and_can_be_removed() -> None:
+    class Base(Service):
+        @check(Confidence.RELIABLE)
+        async def api(self, username: str) -> Availability:
+            return Availability.UNKNOWN
+
+        @check(Confidence.WEAK)
+        async def page(self, username: str) -> Availability:
+            return Availability.UNKNOWN
+
+    class Derived(Base):
+        slug = "derived"
+        name = "Derived"
+        min_interval = 1
+
+        async def api(self, username: str) -> Availability:
+            return Availability.UNKNOWN
+
+    assert Base not in registry().values()
+    assert [c.name for c in Derived.checks] == ["page"]
+
+
+def test_service_without_checks_raises() -> None:
+    with pytest.raises(TypeError, match="must declare at least one @check method"):
+
+        class Unchecked(Service):
+            slug = "unchecked"
+            name = "Unchecked"
+            min_interval = 1
+
+
+def test_checks_must_be_declared_most_reliable_first() -> None:
+    with pytest.raises(TypeError, match="api \\(reliable\\) follows page \\(weak\\)"):
+
+        class Backwards(Service):
+            slug = "backwards"
+            name = "Backwards"
+            min_interval = 1
+
+            @check(Confidence.WEAK)
+            async def page(self, username: str) -> Availability:
+                return Availability.UNKNOWN
+
+            @check(Confidence.RELIABLE)
+            async def api(self, username: str) -> Availability:
+                return Availability.UNKNOWN
+
+
+def test_requires_must_name_a_config_field() -> None:
+    with pytest.raises(TypeError, match="requires 'token', which InstanceConfig"):
+
+        class Missing(Service):
+            slug = "missing"
+            name = "Missing"
+            min_interval = 1
+
+            @check(Confidence.RELIABLE, requires="token")
+            async def api(self, username: str) -> Availability:
+                return Availability.UNKNOWN
+
+            @check(Confidence.WEAK)
+            async def page(self, username: str) -> Availability:
+                return Availability.UNKNOWN
+
+
+def test_a_check_must_run_without_credentials() -> None:
+    with pytest.raises(TypeError, match="needs a check that runs without credentials"):
+
+        class Credentialed(Service[FakeConfig]):
+            slug = "credentialed"
+            name = "Credentialed"
+            min_interval = 1
+            config_model = FakeConfig
+
+            @check(Confidence.RELIABLE, requires="token")
+            async def api(self, username: str) -> Availability:
+                return Availability.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"confidence": "reliable"}, "confidence must be a Confidence"),
+        (
+            {"confidence": Confidence.WEAK, "min_interval": -1},
+            "min_interval must be a non-negative number",
+        ),
+        (
+            {"confidence": Confidence.WEAK, "min_interval": True},
+            "min_interval must be a non-negative number",
+        ),
+    ],
+)
+def test_invalid_check_arguments_raise(arguments: dict[str, Any], message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        check(**arguments)
+
+
+def test_check_must_be_async() -> None:
+    def page(self: Service, username: str) -> Availability:
+        return Availability.UNKNOWN
+
+    synchronous: Any = page  # deliberately the wrong kind of function
+
+    with pytest.raises(TypeError, match="must be an async function"):
+        check(Confidence.WEAK)(synchronous)

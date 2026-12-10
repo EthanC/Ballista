@@ -166,3 +166,27 @@ def test_rate_limited_exception_message() -> None:
     assert str(RateLimited()) == "rate limited"
     assert RateLimited(2.5).retry_after == 2.5
     assert str(RateLimited(2.5)) == "rate limited; retry after 2.5s"
+
+
+def test_try_acquire_takes_only_a_free_slot(clock: FakeClock) -> None:
+    own: RateLimiter = limiter(clock, min_interval=60)
+
+    assert own.try_acquire()
+    assert not own.try_acquire()
+
+    clock.now = 60
+
+    assert own.try_acquire()
+
+
+def test_try_acquire_never_waits_out_a_pause(clock: FakeClock) -> None:
+    own: RateLimiter = limiter(clock, min_interval=0)
+
+    own.rate_limited(30)
+
+    assert not own.try_acquire()
+    assert clock.sleeps == []
+
+    clock.now = 30
+
+    assert own.try_acquire()
