@@ -124,6 +124,45 @@
               }
             }
           ]
+        },
+        "venmo": {
+          "title": "Venmo",
+          "description": "Venmo instances: one table, or an array of tables for several. Queries are spaced at least 5s apart.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/InstanceConfig"
+                },
+                {
+                  "properties": {
+                    "claim": {
+                      "const": false,
+                      "description": "Venmo does not support claiming."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/InstanceConfig"
+                  },
+                  {
+                    "properties": {
+                      "claim": {
+                        "const": false,
+                        "description": "Venmo does not support claiming."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       },
       "additionalProperties": false
