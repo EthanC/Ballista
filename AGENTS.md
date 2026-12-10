@@ -28,7 +28,7 @@ src/ballista/
     github.py        reliable: GET api.github.com/users/<name> (own 60s floor); weak: HEAD github.com/<name>
     mastodon.py      reliable: mastodon.social accounts/lookup API, WebFinger; weak: HEAD /@<name>
     snapchat.py      weak: HEAD snapchat.com/@<name>
-    venmo.py         HEAD venmo.com/u/<name>: 404 free, 200 taken
+    venmo.py         reliable: GET api.venmo.com/v1/users/<name>; weak: HEAD venmo.com/u/<name>
     x.py             GET api.x.com/i/users/username_available.json (signup validator): JSON "valid"
     youtube.py       HEAD youtube.com/@<handle>: 404 free, 200 taken; Google "sorry" redirect = rate limit
 tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier,
