@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from ballista.models import Availability
+from ballista.models import Availability, Confidence
 from ballista.ratelimit import RateLimited
 from ballista.services.x import ENDPOINT, X
 from tests.conftest import Sent, stub_service, username_errors
@@ -17,6 +17,13 @@ def verdict(valid: object, reason: str) -> bytes:
     return json.dumps(
         {"valid": valid, "reason": reason, "msg": "", "desc": ""}
     ).encode()
+
+
+def test_checks_are_declared_most_reliable_first() -> None:
+    assert [(check.name, check.confidence) for check in X.checks] == [
+        ("validator", Confidence.RELIABLE),
+        ("profile", Confidence.WEAK),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -36,7 +43,7 @@ async def test_verdict_maps_to_availability(
 ) -> None:
     service, sent = stub_service(X, monkeypatch, 200, JSON, body)
 
-    assert await service.check("jack_dorsey") is expected
+    assert await service.validator("jack_dorsey") is expected
     assert sent == [Sent("GET", ENDPOINT, {"username": "jack_dorsey"}, False)]
 
 
@@ -46,14 +53,14 @@ async def test_other_statuses_are_unknown(
 ) -> None:
     service, _ = stub_service(X, monkeypatch, status, JSON, verdict(True, "available"))
 
-    assert await service.check("jack_dorsey") is Availability.UNKNOWN
+    assert await service.validator("jack_dorsey") is Availability.UNKNOWN
 
 
 async def test_non_json_body_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     service, _ = stub_service(X, monkeypatch, 200, {}, b"<!DOCTYPE html>")
 
     with pytest.raises(ValueError):
-        await service.check("jack_dorsey")
+        await service.validator("jack_dorsey")
 
 
 @pytest.mark.parametrize(
@@ -67,7 +74,37 @@ async def test_rate_limit_carries_retry_after(
     service, _ = stub_service(X, monkeypatch, 429, headers)
 
     with pytest.raises(RateLimited) as caught:
-        await service.check("jack_dorsey")
+        await service.validator("jack_dorsey")
+
+    assert caught.value.retry_after == 900
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (404, Availability.AVAILABLE),
+        (200, Availability.UNAVAILABLE),
+        (307, Availability.UNKNOWN),
+        (403, Availability.UNKNOWN),
+        (500, Availability.UNKNOWN),
+    ],
+)
+async def test_profile_status_maps_to_availability(
+    monkeypatch: pytest.MonkeyPatch, status: int, expected: Availability
+) -> None:
+    service, sent = stub_service(X, monkeypatch, status)
+
+    assert await service.profile("jack_dorsey") is expected
+    assert sent == [Sent("HEAD", "https://x.com/jack_dorsey", None, False)]
+
+
+async def test_profile_rate_limit_carries_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, _ = stub_service(X, monkeypatch, 429, {"Retry-After": "900"})
+
+    with pytest.raises(RateLimited) as caught:
+        await service.profile("jack_dorsey")
 
     assert caught.value.retry_after == 900
 
