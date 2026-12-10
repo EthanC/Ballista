@@ -1,11 +1,79 @@
 """GitHub checks, with HTTP stubbed."""
 
+import json
+
 import pytest
 
-from ballista.models import Availability
+from ballista.models import Availability, Confidence
 from ballista.ratelimit import RateLimited
-from ballista.services.github import GitHub
+from ballista.services.github import API, GitHub
 from tests.conftest import Sent, stub_service, username_errors
+
+JSON: dict[str, str] = {"Content-Type": "application/json; charset=utf-8"}
+
+
+def account(login: str) -> bytes:
+    """A /users/<name> body."""
+    return json.dumps({"login": login, "id": 583231, "type": "User"}).encode()
+
+
+def test_checks_are_declared_most_reliable_first() -> None:
+    assert [
+        (check.name, check.confidence, check.min_interval) for check in GitHub.checks
+    ] == [("api", Confidence.RELIABLE, 60.0), ("profile", Confidence.WEAK, None)]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (404, b'{"message": "Not Found"}', Availability.AVAILABLE),
+        (200, account("octocat"), Availability.UNAVAILABLE),
+        (200, account("OctoCat"), Availability.UNAVAILABLE),
+        (200, account("someone-else"), Availability.UNKNOWN),
+        (200, b"[]", Availability.UNKNOWN),
+        (301, b"", Availability.UNKNOWN),
+        (403, b'{"message": "Forbidden"}', Availability.UNKNOWN),
+        (500, b"", Availability.UNKNOWN),
+    ],
+)
+async def test_api_maps_to_availability(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: bytes, expected: Availability
+) -> None:
+    service, sent = stub_service(GitHub, monkeypatch, status, JSON, body)
+
+    assert await service.api("octocat") is expected
+    assert sent == [Sent("GET", f"{API}/octocat", None, False)]
+
+
+async def test_api_non_json_body_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, _ = stub_service(GitHub, monkeypatch, 200, {}, b"<!DOCTYPE html>")
+
+    with pytest.raises(ValueError):
+        await service.api("octocat")
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "expected"),
+    [
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1200"}, 1200),
+        (429, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1200"}, 1200),
+        (403, {"Retry-After": "60"}, 60),
+        (429, {}, None),
+    ],
+    ids=["primary-403", "primary-429", "secondary", "bare-429"],
+)
+async def test_api_rate_limit_carries_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    expected: float | None,
+) -> None:
+    service, _ = stub_service(GitHub, monkeypatch, status, headers)
+
+    with pytest.raises(RateLimited) as caught:
+        await service.api("octocat")
+
+    assert caught.value.retry_after == expected
 
 
 @pytest.mark.parametrize(
@@ -23,15 +91,17 @@ async def test_profile_status_maps_to_availability(
 ) -> None:
     service, sent = stub_service(GitHub, monkeypatch, status)
 
-    assert await service.check("octocat") is expected
+    assert await service.profile("octocat") is expected
     assert sent == [Sent("HEAD", "https://github.com/octocat", None, False)]
 
 
-async def test_rate_limit_carries_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_profile_rate_limit_carries_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     service, _ = stub_service(GitHub, monkeypatch, 429, {"Retry-After": "60"})
 
     with pytest.raises(RateLimited) as caught:
-        await service.check("octocat")
+        await service.profile("octocat")
 
     assert caught.value.retry_after == 60
 

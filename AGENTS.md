@@ -25,7 +25,7 @@ src/ballista/
   services/
     __init__.py      discover(), registry()
     base.py          Service ABC, @check and Check; subclasses register themselves by slug
-    github.py        HEAD github.com/<name>: 404 free, 200 taken
+    github.py        reliable: GET api.github.com/users/<name> (own 60s floor); weak: HEAD github.com/<name>
     mastodon.py      GET mastodon.social /api/v1/accounts/lookup: 404 free, 200 taken
     snapchat.py      HEAD snapchat.com/@<name>: 404 free, 200 taken
     venmo.py         HEAD venmo.com/u/<name>: 404 free, 200 taken
