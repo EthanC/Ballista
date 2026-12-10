@@ -247,12 +247,12 @@ class InstanceRunner:
         if not self.instance.config.claim:
             return
 
-        current: str | None = await self._current_username(service)
+        current: str | None = await self._startup_username(service)
 
         if current is None:
             logger.warning(
-                f"{self.label}: could not determine the username currently held on "
-                f"{service.name}; starting with every username in rotation"
+                f"{self.label}: {service.name} cannot say which username the "
+                "account holds; starting with every username in rotation"
             )
 
             return
@@ -266,6 +266,50 @@ class InstanceRunner:
             f"{self.label}: already holds @{username} on {service.name}; "
             f"watching {len(self._active)} higher-priority username(s)"
         )
+
+    async def _startup_username(self, service: Service[Any]) -> str | None:
+        """Ask which username the account holds, retrying until the service answers.
+
+        An error here must not count as "unknown": with every name back in
+        rotation, a lower-priority name could replace the one already held. Only
+        an answer of None does. In run-once mode it is retried
+        ``MAX_RATE_LIMIT_RETRIES`` times, then raised so the instance stops.
+        """
+        attempt: int = 0
+
+        while True:
+            await self.limiter.acquire()
+
+            try:
+                current: str | None = await service.current_username()
+            except RateLimited as e:
+                if self.run_once and attempt >= MAX_RATE_LIMIT_RETRIES:
+                    raise
+
+                self._rate_limited(
+                    service,
+                    e,
+                    "reading the current username",
+                    outcome="retrying after the pause",
+                )
+            except Exception as e:
+                if self.run_once and attempt >= MAX_RATE_LIMIT_RETRIES:
+                    raise
+
+                pause: float = self.limiter.backoff(attempt + 1)
+
+                logger.opt(exception=e).error(
+                    f"{self.label}: failed to read the current username on "
+                    f"{service.name}; retrying in {pause:.1f}s"
+                )
+
+                await self._sleep(pause)
+            else:
+                self._strikes[SHARED] = 0
+
+                return current
+
+            attempt += 1
 
     async def _current_username(self, service: Service[Any]) -> str | None:
         """Ask the service which username the account holds; errors become None."""

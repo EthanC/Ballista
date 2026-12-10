@@ -1091,3 +1091,39 @@ async def test_repeat_claim_settled_as_failed_unblocks_lower_names(
     ]
     assert instance.unconfirmed == set()
     assert instance.held == "b"
+
+
+async def test_startup_username_lookup_is_retried_until_it_answers(
+    script: Script, clock: FakeClock, logs: list[tuple[str, str]]
+) -> None:
+    script.current = [RateLimited(30), ConnectionError("dns"), "b"]
+    script.checks = {"c": [A]}
+    instance: InstanceRunner = runner(
+        script, clock, ["a", "b", "c"], claim=True, run_once=True
+    )
+
+    await instance.run()
+
+    assert script.current_calls == 3
+    assert instance.held == "b"
+    assert instance.active == ["a"]
+    assert script.count("claim") == 0
+    assert any(
+        level == "ERROR"
+        and "failed to read the current username on Fake; retrying in 10.0s" in message
+        for level, message in logs
+    )
+
+
+async def test_run_once_stops_when_the_startup_username_lookup_keeps_failing(
+    script: Script, clock: FakeClock
+) -> None:
+    script.current = [ConnectionError("dns")]
+    script.checks = {"a": [A]}
+    instance: InstanceRunner = runner(script, clock, ["a"], claim=True, run_once=True)
+
+    with pytest.raises(ConnectionError):
+        await instance.run()
+
+    assert script.current_calls == MAX_RATE_LIMIT_RETRIES + 1
+    assert script.count("claim") == 0
