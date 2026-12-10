@@ -16,8 +16,9 @@ Ballista watches for usernames to become available, notifies you on Discord, and
 | [Mastodon](https://mastodon.social/)  | `mastodon` | 1-30 letters, digits or underscores. Checks mastodon.social only.                         |
 | [Snapchat](https://www.snapchat.com/) | `snapchat` | 3-15 letters, digits, `-`, `_` or `.`; starts with a letter, ends with a letter or digit. |
 | [Venmo](https://venmo.com/)           | `venmo`    | 5-30 letters, digits, `-` or `_`.                                                         |
+| [X](https://x.com/)                   | `x`        | 5-15 letters, digits or `_`.                                                              |
 
-None of them support claiming yet or need extra keys. Ballista refuses to start if a username breaks the service's rules. A name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
+None of them support claiming yet or need extra keys. Ballista refuses to start if a username breaks the service's rules. Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
 
 ## Setup
 

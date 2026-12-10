@@ -163,6 +163,45 @@
               }
             }
           ]
+        },
+        "x": {
+          "title": "X",
+          "description": "X instances: one table, or an array of tables for several. Queries are spaced at least 5s apart.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/InstanceConfig"
+                },
+                {
+                  "properties": {
+                    "claim": {
+                      "const": false,
+                      "description": "X does not support claiming."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/InstanceConfig"
+                  },
+                  {
+                    "properties": {
+                      "claim": {
+                        "const": false,
+                        "description": "X does not support claiming."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       },
       "additionalProperties": false
