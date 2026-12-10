@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What Ballista is
 
-Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, Mastodon (mastodon.social), Snapchat, Venmo and X, all check-only (none claim yet).
+Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, Mastodon (mastodon.social), Snapchat, Venmo, X and YouTube, all check-only (none claim yet).
 
 ## Layout
 
@@ -30,6 +30,7 @@ src/ballista/
     snapchat.py      HEAD snapchat.com/@<name>: 404 free, 200 taken
     venmo.py         HEAD venmo.com/u/<name>: 404 free, 200 taken
     x.py             GET api.x.com/i/users/username_available.json (signup validator): JSON "valid"
+    youtube.py       HEAD youtube.com/@<handle>: 404 free, 200 taken; Google "sorry" redirect = rate limit
 tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier,
                      stub_service(), username_errors()
 ```

@@ -10,8 +10,8 @@
 # Instances are identified in logs and notifications as <slug>#<n>, numbered from 1
 # in the order they appear (e.g. github#1, github#2).
 #
-# Services: github, mastodon, snapchat, venmo, x. Usernames that break a service's
-# rules (length, allowed characters) stop Ballista at startup.
+# Services: github, mastodon, snapchat, venmo, x, youtube. Usernames that break a
+# service's rules (length, allowed characters) stop Ballista at startup.
 #
 # Keys shared by every service:
 #   usernames  Usernames to check, highest claim priority first.
@@ -38,3 +38,9 @@ delay = 30
 usernames = ["AAAAAAAA"]
 webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
 delay = 120
+
+# youtube#1 (handles, without the leading @)
+[[services.youtube]]
+usernames = ["XXXXXXXX"]
+webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
+delay = 60

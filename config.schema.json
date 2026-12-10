@@ -202,6 +202,45 @@
               }
             }
           ]
+        },
+        "youtube": {
+          "title": "YouTube",
+          "description": "YouTube instances: one table, or an array of tables for several. Queries are spaced at least 5s apart.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/InstanceConfig"
+                },
+                {
+                  "properties": {
+                    "claim": {
+                      "const": false,
+                      "description": "YouTube does not support claiming."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/InstanceConfig"
+                  },
+                  {
+                    "properties": {
+                      "claim": {
+                        "const": false,
+                        "description": "YouTube does not support claiming."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       },
       "additionalProperties": false
