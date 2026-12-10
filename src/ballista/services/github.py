@@ -32,8 +32,8 @@ class GitHub(Service):
       reset time, and secondary limits answer 403 with ``Retry-After``.
     * ``HEAD github.com/<name>`` (weak): 200 for a user or organization, 404
       without one. Reserved routes answer 200 (``about``) or a redirect
-      (``settings``), so they never look available, even where the API says
-      no account holds them.
+      (``settings``, ``pulls``), and the API answers 404 for them, so a redirect
+      counts as taken: otherwise the API alone would report them available.
     """
 
     slug = "github"
@@ -93,7 +93,8 @@ class GitHub(Service):
         if response.status_code == 404:
             return Availability.AVAILABLE
 
-        if response.status_code == 200:
+        # A redirect is a reserved route (to the login page or elsewhere on the site).
+        if response.status_code == 200 or response.status_code in range(300, 400):
             return Availability.UNAVAILABLE
 
         return Availability.UNKNOWN

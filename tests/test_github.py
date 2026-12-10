@@ -81,7 +81,8 @@ async def test_api_rate_limit_carries_retry_after(
     [
         (404, Availability.AVAILABLE),
         (200, Availability.UNAVAILABLE),
-        (302, Availability.UNKNOWN),
+        (301, Availability.UNAVAILABLE),
+        (302, Availability.UNAVAILABLE),
         (403, Availability.UNKNOWN),
         (500, Availability.UNKNOWN),
     ],
