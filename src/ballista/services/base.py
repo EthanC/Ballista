@@ -3,6 +3,7 @@
 import re
 import time
 from abc import ABC, abstractmethod
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from math import isfinite
 from typing import Any, ClassVar
@@ -174,8 +175,9 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
         """Read the wait, in seconds, requested by a rate-limited response.
 
         Understands ``Retry-After`` (seconds or HTTP date) and ``X-RateLimit-Reset``
-        (Unix time in seconds or milliseconds, or seconds remaining). Returns None
-        when neither header is present or parseable.
+        or ``X-Rate-Limit-Reset`` (X's spelling): Unix time in seconds or
+        milliseconds, seconds remaining, or an ISO 8601 time, as Mastodon sends.
+        Returns None when no such header is present or parseable.
         """
         now: float = time.time()
 
@@ -188,9 +190,12 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
             except TypeError, ValueError:
                 pass
 
-        if (value := response.headers.get("X-RateLimit-Reset")) is not None:
+        if (
+            value := response.headers.get("X-RateLimit-Reset")
+            or response.headers.get("X-Rate-Limit-Reset")
+        ) is not None:
             if (reset := _parse_number(value)) is None:
-                return None
+                return _parse_iso_wait(value, now)
 
             if reset > 1e12:  # Unix time in milliseconds
                 return max(0.0, reset / 1000 - now)
@@ -216,6 +221,19 @@ def _parse_number(value: str) -> float | None:
         return None
 
     return number if isfinite(number) else None
+
+
+def _parse_iso_wait(value: str, now: float) -> float | None:
+    """Seconds from ``now`` until an ISO 8601 time (UTC when it has no offset)."""
+    try:
+        when: datetime = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+
+    return max(0.0, when.timestamp() - now)
 
 
 def _is_abstract(cls: type) -> bool:

@@ -1,6 +1,7 @@
 """Service registration, discovery and the Service base helpers."""
 
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -159,6 +160,7 @@ def response(headers: dict[str, str]) -> Response:
         ({"Retry-After": "nan"}, None),
         ({"Retry-After": "soon"}, None),
         ({"X-RateLimit-Reset": "30"}, 30.0),
+        ({"X-Rate-Limit-Reset": "45"}, 45.0),
         ({"X-RateLimit-Reset": "abc"}, None),
     ],
 )
@@ -173,6 +175,31 @@ def test_retry_after_http_date() -> None:
     )
 
     assert wait is not None and 115 <= wait <= 121
+
+
+@pytest.mark.parametrize(
+    "render",
+    [
+        lambda when: when.isoformat(),
+        lambda when: when.isoformat().replace("+00:00", "Z"),
+        lambda when: when.replace(tzinfo=None).isoformat(),
+    ],
+    ids=["offset", "zulu", "naive-utc"],
+)
+def test_retry_after_reset_iso(render: Callable[[datetime], str]) -> None:
+    when: datetime = datetime.now(UTC) + timedelta(seconds=90)
+    wait: float | None = Service.retry_after(
+        response({"X-RateLimit-Reset": render(when)})
+    )
+
+    assert wait is not None and 85 <= wait <= 91
+
+
+def test_retry_after_reset_iso_in_the_past() -> None:
+    assert (
+        Service.retry_after(response({"X-RateLimit-Reset": "2000-01-01T00:00:00Z"}))
+        == 0.0
+    )
 
 
 @pytest.mark.parametrize("scale", [1, 1000])

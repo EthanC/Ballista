@@ -163,7 +163,7 @@ class Example(Service[ExampleConfig]):
 ## Rate-limit rules
 
 - Set `min_interval` from the service's documented limit, or from observed behaviour when undocumented (err on the slow side). It is shared by every instance of the service.
-- On HTTP 429 or a service-specific throttle signal, raise `RateLimited(retry_after)`, passing `Service.retry_after(response)` or the service's own hint. The core pauses every instance of that service, uses exponential backoff with jitter when no usable hint is given (hints under 1s count as missing; hints are capped at one hour), and retries the query after the pause. Consecutive rate limits are counted per instance; only the pause is shared.
+- On HTTP 429 or a service-specific throttle signal, raise `RateLimited(retry_after)`, passing `Service.retry_after(response)` (it reads `Retry-After`, and numeric or ISO 8601 `X-RateLimit-Reset` / `X-Rate-Limit-Reset`) or the service's own hint. The core pauses every instance of that service, uses exponential backoff with jitter when no usable hint is given (hints under 1s count as missing; hints are capped at one hour), and retries the query after the pause. Consecutive rate limits are counted per instance; only the pause is shared.
 - Never sleep and retry inside a service, never call the session in a loop to "try again", and never bypass the shared `RateLimiter`. The session's automatic retries cover only 502/503/504 and connection errors; 429 is never retried there.
 - A configured `delay` is a preference; the limiter always enforces the floor and active pauses on top of it. Claims skip the floor but wait out pauses.
 
