@@ -102,7 +102,7 @@ class Example(Service[ExampleConfig]):
 
     async def check(self, username: str) -> Availability:
         response: Response = await self.session.get(
-            f"https://example.com/api/users/{username}"
+            f"https://example.com/api/users/{username}", allow_redirects=False
         )
 
         if response.status_code == 429:
@@ -129,6 +129,7 @@ class Example(Service[ExampleConfig]):
 ```
 
 - `slug`, `name` and `min_interval` are required; a missing or invalid attribute, or a duplicate slug, raises `TypeError` at import.
+- Decide availability from status codes or JSON only. Do not scrape or parse HTML: a method that needs it is out of scope for now. For a profile page, send `HEAD` (bodies run to megabytes) with `allow_redirects=False`, so a moved or interstitial page comes back as `UNKNOWN` instead of a followed 200.
 - Set `username_pattern` (matched with `fullmatch`) and `username_rule` whenever the service answers "not found" for names it would never register; otherwise a malformed name is reported available. Configured names that do not match fail startup with `services.<slug>[i].usernames[j]: not a valid <Name> username; expected <rule>`. Check-time code can then assume valid names, but still `quote()` them into URLs.
 - `supports_claim` is derived from whether `claim()` is overridden; `claim = true` in config is rejected for services that do not override it.
 - `setup()` runs before the first query (log in, fetch tokens); `close()` runs at the end. A failing `setup()` is retried with backoff (it may raise `RateLimited`), so it must be safe to call again; in `RUN_ONCE` mode it is retried 3 times, then the failure ends the instance.
