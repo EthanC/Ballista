@@ -4,14 +4,46 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from ballista.models import Availability
+from ballista.models import Availability, Confidence
 from ballista.ratelimit import RateLimited
 from ballista.services.mastodon import Mastodon
 from tests.conftest import Sent, stub_service, username_errors
 
-LOOKUP: str = "https://mastodon.social/api/v1/accounts/lookup"
+CHECKS: list[tuple[str, Sent]] = [
+    (
+        "lookup",
+        Sent(
+            "GET",
+            "https://mastodon.social/api/v1/accounts/lookup",
+            {"acct": "Gargron"},
+            False,
+        ),
+    ),
+    (
+        "webfinger",
+        Sent(
+            "GET",
+            "https://mastodon.social/.well-known/webfinger",
+            {"resource": "acct:Gargron@mastodon.social"},
+            False,
+        ),
+    ),
+    ("profile", Sent("HEAD", "https://mastodon.social/@Gargron", None, False)),
+]
+"""Each check, with the request it sends for ``Gargron``."""
 
 
+def test_checks_are_declared_most_reliable_first() -> None:
+    assert [(check.name, check.confidence) for check in Mastodon.checks] == [
+        ("lookup", Confidence.RELIABLE),
+        ("webfinger", Confidence.RELIABLE),
+        ("profile", Confidence.WEAK),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("check", "expected_request"), CHECKS, ids=[c for c, _ in CHECKS]
+)
 @pytest.mark.parametrize(
     ("status", "expected"),
     [
@@ -22,16 +54,23 @@ LOOKUP: str = "https://mastodon.social/api/v1/accounts/lookup"
         (500, Availability.UNKNOWN),
     ],
 )
-async def test_lookup_status_maps_to_availability(
-    monkeypatch: pytest.MonkeyPatch, status: int, expected: Availability
+async def test_status_maps_to_availability(
+    monkeypatch: pytest.MonkeyPatch,
+    check: str,
+    expected_request: Sent,
+    status: int,
+    expected: Availability,
 ) -> None:
     service, sent = stub_service(Mastodon, monkeypatch, status)
 
-    assert await service.check("Gargron") is expected
-    assert sent == [Sent("GET", LOOKUP, {"acct": "Gargron"}, False)]
+    assert await getattr(service, check)("Gargron") is expected
+    assert sent == [expected_request]
 
 
-async def test_rate_limit_reads_iso_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("check", [c for c, _ in CHECKS])
+async def test_rate_limit_reads_iso_reset(
+    monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
     reset: datetime = datetime.now(UTC) + timedelta(seconds=60)
     service, _ = stub_service(
         Mastodon,
@@ -41,7 +80,7 @@ async def test_rate_limit_reads_iso_reset(monkeypatch: pytest.MonkeyPatch) -> No
     )
 
     with pytest.raises(RateLimited) as caught:
-        await service.check("Gargron")
+        await getattr(service, check)("Gargron")
 
     assert caught.value.retry_after is not None
     assert 55 <= caught.value.retry_after <= 61
