@@ -775,11 +775,16 @@ class InstanceRunner:
             if current.casefold() == username.casefold():
                 return ClaimResult(ClaimOutcome.CLAIMED, f"Confirmed after {error}")
 
+            # Settled: this also answers any earlier unconfirmed claim of the name.
+            self._unconfirmed.discard(username)
+
             return ClaimResult(ClaimOutcome.FAILED, error)
 
         verdict: Verdict = await self._evaluate(service, username)
 
         if verdict.availability is Availability.AVAILABLE:
+            self._unconfirmed.discard(username)
+
             return ClaimResult(ClaimOutcome.FAILED, error)
 
         return Unconfirmed(error)

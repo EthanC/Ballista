@@ -1060,3 +1060,34 @@ async def test_check_disabled_in_setup_does_not_run(
 
     assert checked(script) == ["page:a"]
     assert ("ERROR", "fake#1: Keyed's api check is disabled: key rejected") in logs
+
+
+async def test_repeat_claim_settled_as_failed_unblocks_lower_names(
+    script: Script, clock: FakeClock
+) -> None:
+    # Startup and the first settling cannot name the account's username; the
+    # second settling can, and it is not "a".
+    script.current = [None, None, "other"]
+    script.claims = {
+        "a": [TimeoutError("read timed out"), TimeoutError("read timed out"), Stop()]
+    }
+    notifier = RecordingNotifier(script)
+    instance: InstanceRunner = runner(
+        script,
+        clock,
+        ["a", "b"],
+        claim=True,
+        notifier=notifier,
+        check_before_claim=False,
+    )
+
+    with pytest.raises(Stop):
+        await instance.run()
+
+    assert [(event, name) for event, name, _, _ in notifier.events] == [
+        (Event.CLAIM_UNCONFIRMED, "a"),
+        (Event.CLAIM_FAILED, "a"),
+        (Event.CLAIMED, "b"),
+    ]
+    assert instance.unconfirmed == set()
+    assert instance.held == "b"
