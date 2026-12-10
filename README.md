@@ -8,7 +8,13 @@ Ballista watches for usernames to become available, notifies you on Discord, and
 -   List names in order of preference: Ballista claims the best one it can get, and keeps trying for better ones.
 -   Run it continuously, or once on a schedule.
 
-**Supported services:** none yet.
+**Supported services:**
+
+| Service                               | Key        | Usernames                                                                                 |
+| ------------------------------------- | ---------- | ----------------------------------------------------------------------------------------- |
+| [GitHub](https://github.com/)         | `github`   | 1-39 letters, digits or single hyphens, not starting or ending with one.                  |
+
+None of them support claiming yet or need extra keys. Ballista refuses to start if a username breaks the service's rules. A name still held back after its account was deleted or suspended can be reported available.
 
 ## Setup
 
@@ -50,10 +56,9 @@ Requires [Python 3.15](https://www.python.org/) or newer and [uv](https://github
 Each `[[services.<service>]]` block is one account to watch with. Repeat the block to add more. See [`config.example.toml`](config.example.toml).
 
 ```toml
-[[services.example]]
+[[services.github]]
 usernames = ["first", "second", "third"]
 webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
-claim = true
 delay = 30
 ```
 
@@ -62,13 +67,13 @@ delay = 30
 | `usernames` | Yes      | Usernames to watch, most wanted first.                                           |
 | `delay`     | Yes      | Seconds between checks. Ballista slows down further if the service requires it. |
 | `webhooks`  | No       | Discord Webhook URLs to notify.                                                  |
-| `claim`     | No       | Claim names as soon as they are available. Defaults to `false`.                  |
+| `claim`     | No       | Claim names as soon as they are available, where supported. Defaults to `false`. |
 
 Some services need extra keys, such as login credentials. Ballista checks the whole file at startup and lists anything it doesn't accept.
 
 For completion and validation in your editor, keep the `#:schema` line from `config.example.toml` at the top of `config.toml`; it works with TOML language servers such as Taplo (Even Better TOML) and Tombi.
 
-Logs and notifications refer to each block as `<service>#<n>`, numbered from 1 in file order (for example `example#2` is the second `example` block).
+Logs and notifications refer to each block as `<service>#<n>`, numbered from 1 in file order (for example `github#2` is the second `github` block).
 
 **How claiming works:** when Ballista claims a name, it stops watching every name listed after it. Names listed before it are still watched, and if one becomes available, Ballista claims it instead. Once the first name is claimed, that block is done.
 

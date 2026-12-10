@@ -8,13 +8,16 @@
 # own usernames, webhooks, claim setting and delay. Repeat the block for more
 # instances. A single [services.<slug>] table is also accepted for one instance.
 # Instances are identified in logs and notifications as <slug>#<n>, numbered from 1
-# in the order they appear (e.g. example#1, example#2).
+# in the order they appear (e.g. github#1, github#2).
+#
+# Services: github. Usernames that break a service's rules (length, allowed
+# characters) stop Ballista at startup.
 #
 # Keys shared by every service:
 #   usernames  Usernames to check, highest claim priority first.
 #   webhooks   Discord webhook URLs that receive notifications (optional).
 #   claim      Claim names as soon as they are available (default false; only on
-#              services that support claiming).
+#              services that support claiming, none yet).
 #   delay      Seconds between username queries. The service's own rate limit
 #              always wins if it is stricter.
 #
@@ -24,16 +27,14 @@
 #
 # Services may accept extra keys (e.g. credentials); see the service's docs.
 
-# example#1
-[[services.example]]
+# github#1
+[[services.github]]
 usernames = ["XXXXXXXX", "YYYYYYYY", "ZZZZZZZZ"]
 webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
-claim = true
 delay = 30
 
-# example#2
-[[services.example]]
+# github#2
+[[services.github]]
 usernames = ["AAAAAAAA"]
 webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
-claim = false
 delay = 120

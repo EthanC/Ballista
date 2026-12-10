@@ -7,10 +7,100 @@
     "services": {
       "description": "Service instances, keyed by service slug.",
       "type": "object",
-      "properties": {},
+      "properties": {
+        "github": {
+          "title": "GitHub",
+          "description": "GitHub instances: one table, or an array of tables for several. Queries are spaced at least 5s apart.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/InstanceConfig"
+                },
+                {
+                  "properties": {
+                    "claim": {
+                      "const": false,
+                      "description": "GitHub does not support claiming."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/InstanceConfig"
+                  },
+                  {
+                    "properties": {
+                      "claim": {
+                        "const": false,
+                        "description": "GitHub does not support claiming."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     }
   },
   "additionalProperties": false,
-  "definitions": {}
+  "definitions": {
+    "InstanceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "usernames": {
+          "description": "Usernames to check, highest claim priority first.",
+          "items": {
+            "$ref": "#/definitions/NonEmptyStr"
+          },
+          "minItems": 1,
+          "title": "Usernames",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "webhooks": {
+          "default": [],
+          "description": "Discord webhook URLs that receive this instance's notifications.",
+          "items": {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Webhooks",
+          "type": "array"
+        },
+        "claim": {
+          "default": false,
+          "description": "Claim usernames as soon as they are found available.",
+          "title": "Claim",
+          "type": "boolean"
+        },
+        "delay": {
+          "description": "Seconds to wait between username queries.",
+          "minimum": 0,
+          "title": "Delay",
+          "type": "number"
+        }
+      },
+      "required": [
+        "usernames",
+        "delay"
+      ],
+      "title": "InstanceConfig",
+      "type": "object"
+    },
+    "NonEmptyStr": {
+      "minLength": 1,
+      "type": "string"
+    }
+  }
 }
