@@ -167,6 +167,7 @@ class InstanceRunner:
 
             try:
                 await self._setup(service)
+                self._drop_disabled_checks(service)
                 await self._adopt_held(service)
                 await self._loop(service)
             finally:
@@ -223,6 +224,19 @@ class InstanceRunner:
                 return
 
             attempt += 1
+
+    def _drop_disabled_checks(self, service: Service[Any]) -> None:
+        """Stop running the checks the service turned off in ``setup()``."""
+        for check in list(self._checks):
+            if (reason := service.disabled_checks.get(check.name)) is None:
+                continue
+
+            self._checks.remove(check)
+
+            logger.error(
+                f"{self.label}: {service.name}'s {check.name} check is disabled: "
+                f"{reason}"
+            )
 
     async def _adopt_held(self, service: Service[Any]) -> None:
         """Resume from a name the account already holds (claimed before a restart).

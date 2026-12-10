@@ -49,8 +49,9 @@ class YouTube(Service[YouTubeConfig]):
     * ``GET /youtube/v3/channels?part=id&forHandle=@<handle>`` (reliable, only
       with ``api_key``): a channel list whose ``items`` hold the channel, or no
       items and ``totalResults`` 0 when no channel has the handle. The key is
-      checked once in ``setup()``, so a rejected key stops the instance at
-      startup instead of failing every check; key errors later count as unknown.
+      tried once in ``setup()``: if Google rejects it, this check is disabled for
+      the instance (logged once) and the page check carries on alone. Key errors
+      later count as unknown.
     * ``HEAD www.youtube.com/@<handle>`` (weak): 200 for a channel, 404 when none
       holds the handle. Throttling arrives as 429 or a redirect to Google's
       "sorry" page; any other redirect (such as a cookie-consent page) leaves the
@@ -69,30 +70,31 @@ class YouTube(Service[YouTubeConfig]):
     )
 
     async def setup(self) -> None:
-        """Verify the API key, when one is set, with one lookup of YouTube's own
-        channel.
+        """Try the API key, when one is set, with one lookup of YouTube's own
+        channel, and disable the ``api`` check if Google rejects it (invalid,
+        restricted, or the API is not enabled for its project).
 
-        Raises:
-            ValueError: Google rejected the key (invalid, restricted, or the API
-                is not enabled for its project).
+        Only 400, 401 and 403 are a verdict on the key; a server error or other
+        surprise leaves the check on.
         """
         if self.config.api_key is None:
             return
 
         response: Response = await self._channels("YouTube")
 
-        if response.status_code == 200:
+        if response.status_code not in (400, 401, 403):
             return
 
         reasons, message = _error(response)
 
         # Quota and throttling errors mean Google accepted the key.
-        if reasons & (QUOTA_SPENT | THROTTLED) or response.status_code == 429:
+        if reasons & (QUOTA_SPENT | THROTTLED):
             return
 
-        raise ValueError(
-            f"YouTube rejected api_key (HTTP {response.status_code}: "
-            f"{message or ', '.join(sorted(reasons)) or 'no reason given'})"
+        self.disable_check(
+            "api",
+            f"Google rejected api_key (HTTP {response.status_code}: "
+            f"{message or ', '.join(sorted(reasons)) or 'no reason given'})",
         )
 
     # Documented: 10,000 free quota units a day, one per call; one every 8.64s.

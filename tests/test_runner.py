@@ -1035,3 +1035,28 @@ async def test_names_take_turns_at_a_check_with_its_own_limiter(
         "api:a",
         "page:b",
     ]
+
+
+async def test_check_disabled_in_setup_does_not_run(
+    script: Script, clock: FakeClock, logs: list[tuple[str, str]]
+) -> None:
+    class Keyed(Service):
+        slug = "keyed"
+        name = "Keyed"
+        min_interval = 0
+
+        async def setup(self) -> None:
+            self.disable_check("api", "key rejected")
+
+        @check(Confidence.RELIABLE)
+        async def api(self, username: str) -> Availability:
+            return script.check(f"api:{username}")
+
+        @check(Confidence.WEAK)
+        async def page(self, username: str) -> Availability:
+            return script.check(f"page:{username}")
+
+    await runner(script, clock, ["a"], run_once=True, service=Keyed).run()
+
+    assert checked(script) == ["page:a"]
+    assert ("ERROR", "fake#1: Keyed's api check is disabled: key rejected") in logs

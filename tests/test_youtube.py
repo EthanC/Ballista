@@ -162,14 +162,12 @@ async def test_setup_rejects_a_bad_key(monkeypatch: pytest.MonkeyPatch) -> None:
         config=KEY,
     )
 
-    with pytest.raises(ValueError) as caught:
-        await service.setup()
+    await service.setup()
 
-    assert str(caught.value) == (
-        "YouTube rejected api_key (HTTP 400: API key not valid. Please pass a valid "
-        "API key.)"
-    )
-    assert "AIza" not in str(caught.value)
+    assert service.disabled_checks == {
+        "api": "Google rejected api_key (HTTP 400: API key not valid. Please pass a "
+        "valid API key.)"
+    }
 
 
 async def test_setup_rejects_a_key_without_an_error_body(
@@ -177,8 +175,22 @@ async def test_setup_rejects_a_key_without_an_error_body(
 ) -> None:
     service, _ = stub_service(YouTube, monkeypatch, 403, {}, b"<html>", config=KEY)
 
-    with pytest.raises(ValueError, match=r"HTTP 403: no reason given"):
-        await service.setup()
+    await service.setup()
+
+    assert service.disabled_checks == {
+        "api": "Google rejected api_key (HTTP 403: no reason given)"
+    }
+
+
+@pytest.mark.parametrize("status", [500, 503, 302])
+async def test_setup_keeps_the_check_on_other_failures(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    service, _ = stub_service(YouTube, monkeypatch, status, config=KEY)
+
+    await service.setup()
+
+    assert service.disabled_checks == {}
 
 
 @pytest.mark.parametrize(

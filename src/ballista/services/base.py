@@ -177,6 +177,8 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
         """Bind the service to one instance's configuration and HTTP session."""
         self.config: C = config
         self.session: AsyncSession = session
+        self.disabled_checks: dict[str, str] = {}
+        """Checks this instance turned off in ``setup()``, with the reason for each."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Validate and register concrete subclasses by slug."""
@@ -284,8 +286,17 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
         """Prepare the instance before its first query (log in, fetch tokens, ...).
 
         Raise ``RateLimited`` on a rate-limit signal. A failed call is retried by the
-        runner with backoff, so this must be safe to call more than once.
+        runner with backoff, so this must be safe to call more than once. For a
+        permanent problem that only affects one check (a rejected API key), call
+        ``disable_check()`` instead of raising, so the other checks still run.
         """
+
+    def disable_check(self, name: str, reason: str) -> None:
+        """Turn one of this instance's checks off; the runner logs ``reason`` once.
+
+        Call it from ``setup()``. ``reason`` must not contain credentials.
+        """
+        self.disabled_checks[name] = reason
 
     async def close(self) -> None:
         """Release instance resources. The HTTP session is closed by the runner."""
