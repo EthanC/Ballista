@@ -2,10 +2,16 @@
 
 import pytest
 
-from ballista.models import Availability
+from ballista.models import Availability, Confidence
 from ballista.ratelimit import RateLimited
 from ballista.services.snapchat import Snapchat
 from tests.conftest import Sent, stub_service, username_errors
+
+
+def test_profile_page_is_its_only_check() -> None:
+    assert [(check.name, check.confidence) for check in Snapchat.checks] == [
+        ("profile", Confidence.WEAK)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -23,7 +29,7 @@ async def test_profile_status_maps_to_availability(
 ) -> None:
     service, sent = stub_service(Snapchat, monkeypatch, status)
 
-    assert await service.check("kyliejenner") is expected
+    assert await service.profile("kyliejenner") is expected
     assert sent == [Sent("HEAD", "https://www.snapchat.com/@kyliejenner", None, False)]
 
 
@@ -31,7 +37,7 @@ async def test_rate_limit_carries_retry_after(monkeypatch: pytest.MonkeyPatch) -
     service, _ = stub_service(Snapchat, monkeypatch, 429, {"Retry-After": "30"})
 
     with pytest.raises(RateLimited) as caught:
-        await service.check("kyliejenner")
+        await service.profile("kyliejenner")
 
     assert caught.value.retry_after == 30
 

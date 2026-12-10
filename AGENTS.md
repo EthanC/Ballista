@@ -27,7 +27,7 @@ src/ballista/
     base.py          Service ABC, @check and Check; subclasses register themselves by slug
     github.py        reliable: GET api.github.com/users/<name> (own 60s floor); weak: HEAD github.com/<name>
     mastodon.py      reliable: mastodon.social accounts/lookup API, WebFinger; weak: HEAD /@<name>
-    snapchat.py      HEAD snapchat.com/@<name>: 404 free, 200 taken
+    snapchat.py      weak: HEAD snapchat.com/@<name>
     venmo.py         HEAD venmo.com/u/<name>: 404 free, 200 taken
     x.py             GET api.x.com/i/users/username_available.json (signup validator): JSON "valid"
     youtube.py       HEAD youtube.com/@<handle>: 404 free, 200 taken; Google "sorry" redirect = rate limit
