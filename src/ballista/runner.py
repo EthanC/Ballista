@@ -127,6 +127,7 @@ class InstanceRunner:
         self._unconfirmed: set[str] = set()
         self._held: str | None = None
         self._strikes: dict[str, int] = {}
+        self._served: dict[str, set[str]] = {}
 
     @property
     def active(self) -> list[str]:
@@ -608,13 +609,28 @@ class InstanceRunner:
         if own is None:
             return await self._query(service, check, username)
 
-        if not own.try_acquire():
+        # Take turns: a name that had this check waits until the instance's other
+        # names have had it, or a cycle in step with the floor would always hand
+        # the slot to the same name.
+        served: set[str] = self._served.setdefault(check.name, set())
+        owed: bool = any(name not in served for name in self._active)
+
+        if (username in served and owed) or not own.try_acquire():
             logger.trace(
-                f"{self.label}: skipped the {check.name} check of @{username}; its "
-                "rate limit has no free slot"
+                f"{self.label}: skipped the {check.name} check of @{username}; "
+                + (
+                    "other names are due it first"
+                    if username in served and owed
+                    else "its rate limit has no free slot"
+                )
             )
 
             return None
+
+        served.add(username)
+
+        if all(name in served for name in self._active):
+            served.intersection_update({username})
 
         try:
             result: Availability = await check.function(service, username)

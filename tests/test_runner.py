@@ -1005,3 +1005,33 @@ async def test_blocked_names_are_checked_and_notified_in_claim_first_mode(
         ("notify", "available", "b"),
     ]
     assert instance.unconfirmed == {"a"}
+
+
+async def test_names_take_turns_at_a_check_with_its_own_limiter(
+    script: Script, clock: FakeClock, tiered: type[Service[Any]]
+) -> None:
+    # The cycle (2 x 30s) is in step with the 60s floor: without turns, the slot
+    # would free up exactly when "a" comes round, every time.
+    script.max_checks = 8
+
+    await run_until_stopped(
+        runner(
+            script,
+            clock,
+            ["a", "b"],
+            delay=30,
+            service=tiered,
+            check_limiters={"api": make_limiter(clock, 60)},
+        )
+    )
+
+    assert checked(script) == [
+        "api:a",
+        "page:b",
+        "page:a",
+        "api:b",
+        "page:a",
+        "page:b",
+        "api:a",
+        "page:b",
+    ]
