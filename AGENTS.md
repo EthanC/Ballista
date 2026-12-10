@@ -15,6 +15,7 @@ src/ballista/
   app.py             Ballista orchestrator: settings, logging, discovery, config, TaskGroup, signals
   settings.py        Settings (pydantic-settings): env vars and .env
   config.py          config.toml loading: InstanceConfig, Instance, ConfigError, load_config/parse_config
+  health.py          serve_health() liveness socket, probe() and `python -m ballista.health` for HEALTHCHECK
   log.py             Loguru setup, stdlib interception, async Discord log sink
   http.py            create_session(): niquests AsyncSession factory
   notifier.py        Event, build_message(), Notifier (Clyde Components v2)
@@ -248,6 +249,7 @@ class Example(Service[ExampleConfig]):
 - The image (`Dockerfile`) is two-stage `python:3.15-alpine3.25`; uv exists only in the builder. `compose.yaml` uses `restart: on-failure` because a clean exit (run-once pass, every top name claimed) must not restart. The runtime runs `ballista` as PID 1 with SIGINT/SIGTERM handled in `app.py`.
 - It must run as any UID (`user:` in compose) with a read-only root filesystem: write nothing to disk at runtime (no caches, state files or bytecode; `HOME=/tmp`). Keep state in memory.
 - Configuration arrives via env vars and a read-only `/config/config.toml` mount.
+- `HEALTHCHECK` runs `python -m ballista.health`, which connects to the abstract Unix socket `\0ballista-health` (Linux only: no file, no port, any UID) and expects `ok\n`. The app serves it from `_main` once logging is set up; the reply is written by the event loop, so a blocked loop turns the container unhealthy. If the address is taken (two Ballistas in one network namespace, e.g. `network_mode: host`), the second logs a warning and serves nothing.
 
 ## Testing
 

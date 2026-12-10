@@ -26,4 +26,7 @@ ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
 
 USER 1000:1000
 
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD ["python", "-m", "ballista.health"]
+
 ENTRYPOINT ["ballista"]

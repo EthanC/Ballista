@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from ballista import __version__
 from ballista.config import ConfigError, Instance, describe_input, load_config
+from ballista.health import serve_health
 from ballista.log import add_discord_sink, setup_logging
 from ballista.ratelimit import RateLimiter
 from ballista.runner import InstanceRunner
@@ -79,6 +80,8 @@ class Ballista:
                 )
 
                 logger.success("Enabled logging to Discord webhook")
+
+            await serve_health(stack)
 
             return await self._run(settings)
 
