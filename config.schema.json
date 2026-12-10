@@ -46,6 +46,45 @@
               }
             }
           ]
+        },
+        "mastodon": {
+          "title": "Mastodon",
+          "description": "Mastodon instances: one table, or an array of tables for several. Queries are spaced at least 1s apart.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/InstanceConfig"
+                },
+                {
+                  "properties": {
+                    "claim": {
+                      "const": false,
+                      "description": "Mastodon does not support claiming."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/InstanceConfig"
+                  },
+                  {
+                    "properties": {
+                      "claim": {
+                        "const": false,
+                        "description": "Mastodon does not support claiming."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       },
       "additionalProperties": false

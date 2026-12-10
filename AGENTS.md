@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What Ballista is
 
-Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, check-only (no claiming yet).
+Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub and Mastodon (mastodon.social), all check-only (none claim yet).
 
 ## Layout
 
@@ -26,6 +26,7 @@ src/ballista/
     __init__.py      discover(), registry()
     base.py          Service ABC; subclasses register themselves by slug
     github.py        HEAD github.com/<name>: 404 free, 200 taken
+    mastodon.py      GET mastodon.social /api/v1/accounts/lookup: 404 free, 200 taken
 tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier,
                      stub_service(), username_errors()
 ```

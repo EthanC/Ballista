@@ -13,6 +13,7 @@ Ballista watches for usernames to become available, notifies you on Discord, and
 | Service                               | Key        | Usernames                                                                                 |
 | ------------------------------------- | ---------- | ----------------------------------------------------------------------------------------- |
 | [GitHub](https://github.com/)         | `github`   | 1-39 letters, digits or single hyphens, not starting or ending with one.                  |
+| [Mastodon](https://mastodon.social/)  | `mastodon` | 1-30 letters, digits or underscores. Checks mastodon.social only.                         |
 
 None of them support claiming yet or need extra keys. Ballista refuses to start if a username breaks the service's rules. A name still held back after its account was deleted or suspended can be reported available.
 
