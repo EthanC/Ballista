@@ -79,7 +79,7 @@ Ballista supports only the latest Python release, currently 3.15. When a new ver
 
 ## Availability and claiming
 
-The core implements this: `@check` and `Check` in `services/base.py`, `Confidence`, `ClaimOutcome` and `ClaimResult` in `models.py`, the rules below in `runner.py`. Transitional: a service that still defines a plain `check()` method instead of `@check` methods runs it as one RELIABLE check; the fallback goes once every shipped service is migrated.
+Implemented by `@check` and `Check` in `services/base.py`, `Confidence`, `ClaimOutcome` and `ClaimResult` in `models.py`, and `runner.py`.
 
 ### Choosing check methods
 

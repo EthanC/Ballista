@@ -184,13 +184,6 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
 
         checks: tuple[Check, ...] = _collect_checks(cls)
 
-        # Transitional: a service still defining a plain check() runs it as its one
-        # RELIABLE check, as before checks were declared with @check.
-        if not checks and inspect.iscoroutinefunction(
-            legacy := getattr(cls, "check", None)
-        ):
-            checks = (Check("check", Confidence.RELIABLE, None, None, legacy),)
-
         # An intermediate base (shared checks or helpers) defines none of these.
         if _is_abstract(cls) or not any(
             hasattr(cls, attribute) for attribute in ("slug", "name", "min_interval")

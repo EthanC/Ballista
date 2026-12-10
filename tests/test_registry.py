@@ -290,6 +290,18 @@ def test_service_without_checks_raises() -> None:
             min_interval = 1
 
 
+def test_plain_check_method_is_not_a_check() -> None:
+    with pytest.raises(TypeError, match="must declare at least one @check method"):
+
+        class Undecorated(Service):
+            slug = "undecorated"
+            name = "Undecorated"
+            min_interval = 1
+
+            async def check(self, username: str) -> Availability:
+                return Availability.UNKNOWN
+
+
 def test_checks_must_be_declared_most_reliable_first() -> None:
     with pytest.raises(TypeError, match="api \\(reliable\\) follows page \\(weak\\)"):
 
