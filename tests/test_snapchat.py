@@ -50,7 +50,7 @@ def test_rejects_unregistrable_usernames(username: str) -> None:
     assert error.startswith(
         "services.snapchat.usernames[0]: not a valid Snapchat username; expected "
     )
-    assert error.endswith(f"(got {username!r})")
+    assert error.endswith(f"(got {username!r}); skipping it")
 
 
 def test_profile_url(monkeypatch: pytest.MonkeyPatch) -> None:

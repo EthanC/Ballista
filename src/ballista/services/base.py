@@ -50,13 +50,13 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
     username_pattern: ClassVar[re.Pattern[str] | None] = None
     """Format a registrable username must fully match, or None to accept any.
 
-    Configured usernames that do not match are rejected at startup, so a name the
-    service could never register is not reported available when it answers "not
-    found".
+    Configured usernames that do not match are logged as errors at startup and left
+    out until the next start, so a name the service could never register is not
+    reported available when it answers "not found".
     """
 
     username_rule: ClassVar[str | None] = None
-    """``username_pattern`` in words, shown in the startup error, e.g.
+    """``username_pattern`` in words, shown in the startup error log, e.g.
     ``"1-39 letters, digits or single hyphens"``."""
 
     supports_claim: ClassVar[bool] = False

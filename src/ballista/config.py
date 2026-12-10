@@ -134,6 +134,9 @@ def parse_config(
 
     Accepts both ``[[services.<slug>]]`` (array of tables, one per instance) and a
     single ``[services.<slug>]`` table. Logs warnings for valid but suspect settings.
+    Usernames that break the service's ``username_pattern`` are not fatal: each is
+    logged as an error and left out of its instance, and an instance left with no
+    usernames is skipped.
 
     Raises:
         ConfigError: One or more instances are invalid.
@@ -144,6 +147,7 @@ def parse_config(
         if key != "services"
     ]
     instances: list[Instance] = []
+    skipped: list[str] = []
     services: object = data.get("services", {})
 
     if not isinstance(services, dict):
@@ -189,24 +193,26 @@ def parse_config(
 
                 continue
 
-            problems: list[str] = _invalid_usernames(service, config, entry_location)
-
             if config.claim and not service.supports_claim:
-                problems.append(
+                errors.append(
                     f"{entry_location}.claim: {service.name} does not support claiming"
                 )
-
-            if problems:
-                errors.extend(problems)
 
                 continue
 
             label: str = f"{slug}#{index + 1}"
+            valid: InstanceConfig | None = _drop_invalid_usernames(
+                service, config, entry_location, label, skipped
+            )
 
-            instances.append(Instance(service, config, label, entry_location))
+            if valid is not None:
+                instances.append(Instance(service, valid, label, entry_location))
 
     if errors:
         raise ConfigError(errors)
+
+    for message in skipped:
+        logger.error(message)
 
     for instance in instances:
         _warn(instance)
@@ -214,25 +220,47 @@ def parse_config(
     return instances
 
 
-def _invalid_usernames(
-    service: type[Service[Any]], config: InstanceConfig, location: str
-) -> list[str]:
-    """Report usernames that do not match the service's ``username_pattern``.
+def _drop_invalid_usernames(
+    service: type[Service[Any]],
+    config: InstanceConfig,
+    location: str,
+    label: str,
+    skipped: list[str],
+) -> InstanceConfig | None:
+    """Remove usernames that do not match the service's ``username_pattern``.
 
     A name the service could never register would otherwise be reported available,
-    because the service answers "not found" for it.
+    because the service answers "not found" for it. Each removal is described in
+    ``skipped`` (logged once the file is known to be valid); config.toml is left
+    as is, so the names come back at the next start. Returns the config without
+    them, in the same priority order, or None when no username is left.
     """
     if (pattern := service.username_pattern) is None:
-        return []
+        return config
 
     rule: str = f"; expected {service.username_rule}" if service.username_rule else ""
+    usernames: list[str] = []
 
-    return [
-        f"{location}.usernames[{index}]: not a valid {service.name} username{rule} "
-        f"(got {username!r})"
-        for index, username in enumerate(config.usernames)
-        if pattern.fullmatch(username) is None
-    ]
+    for index, username in enumerate(config.usernames):
+        if pattern.fullmatch(username) is not None:
+            usernames.append(username)
+
+            continue
+
+        skipped.append(
+            f"{location}.usernames[{index}]: not a valid {service.name} username{rule} "
+            f"(got {username!r}); skipping it"
+        )
+
+    if not usernames:
+        skipped.append(f"{location}: no valid usernames left; skipping {label}")
+
+        return None
+
+    if len(usernames) == len(config.usernames):
+        return config
+
+    return config.model_copy(update={"usernames": usernames})
 
 
 def _warn(instance: Instance) -> None:

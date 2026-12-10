@@ -81,7 +81,7 @@ def test_rejects_unregistrable_handles(username: str) -> None:
     assert username_errors("youtube", username) == [
         "services.youtube.usernames[0]: not a valid YouTube username; expected 3-30 "
         "letters, digits, underscores, hyphens or periods, without the leading @ "
-        f"(got {username!r})"
+        f"(got {username!r}); skipping it"
     ]
 
 

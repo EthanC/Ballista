@@ -58,7 +58,7 @@ def test_accepts_registrable_usernames(username: str) -> None:
 def test_rejects_unregistrable_usernames(username: str) -> None:
     assert username_errors("mastodon", username) == [
         "services.mastodon.usernames[0]: not a valid Mastodon username; expected "
-        f"1-30 letters, digits or underscores (got {username!r})"
+        f"1-30 letters, digits or underscores (got {username!r}); skipping it"
     ]
 
 

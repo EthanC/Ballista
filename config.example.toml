@@ -11,7 +11,7 @@
 # in the order they appear (e.g. github#1, github#2).
 #
 # Services: github, mastodon, snapchat, venmo, x, youtube. Usernames that break a
-# service's rules (length, allowed characters) stop Ballista at startup.
+# service's rules (length, allowed characters) are logged as errors and skipped.
 #
 # Keys shared by every service:
 #   usernames  Usernames to check, highest claim priority first.

@@ -204,34 +204,99 @@ def patterned() -> type[Service]:
     return Patterned
 
 
+def logged_errors(logs: list[tuple[str, str]]) -> list[str]:
+    """Messages logged at ERROR level."""
+    return [message for level, message in logs if level == "ERROR"]
+
+
 @pytest.mark.usefixtures("patterned")
-def test_usernames_must_match_the_service_pattern() -> None:
-    assert errors_for(
+def test_invalid_usernames_are_logged_and_left_out(
+    logs: list[tuple[str, str]],
+) -> None:
+    [instance] = parse_config(
+        {
+            "services": {
+                "patterned": {
+                    "usernames": ["fine", "Bad", "ok", "no_way"],
+                    "delay": 3,
+                    "webhooks": ["https://discord.com/api/webhooks/1/abc"],
+                }
+            }
+        },
+        registry(),
+    )
+
+    assert instance.label == "patterned#1"
+    assert instance.config.usernames == ["fine", "ok"]
+    assert instance.config.delay == 3
+    assert logged_errors(logs) == [
+        "services.patterned.usernames[1]: not a valid Patterned username; "
+        "expected lowercase letters (got 'Bad'); skipping it",
+        "services.patterned.usernames[3]: not a valid Patterned username; "
+        "expected lowercase letters (got 'no_way'); skipping it",
+    ]
+
+
+@pytest.mark.usefixtures("patterned")
+def test_instance_without_valid_usernames_is_skipped(
+    logs: list[tuple[str, str]],
+) -> None:
+    instances: list[Instance] = parse_config(
         {
             "services": {
                 "patterned": [
                     {"usernames": ["ok"], "delay": 1},
-                    {"usernames": ["fine", "Bad", "no_way"], "delay": 1, "claim": True},
+                    {"usernames": ["Bad", "no_way"], "delay": 1},
+                    {"usernames": ["fine"], "delay": 1},
                 ]
             }
-        }
-    ) == [
+        },
+        registry(),
+    )
+
+    assert [instance.label for instance in instances] == ["patterned#1", "patterned#3"]
+    assert logged_errors(logs) == [
+        "services.patterned[1].usernames[0]: not a valid Patterned username; "
+        "expected lowercase letters (got 'Bad'); skipping it",
         "services.patterned[1].usernames[1]: not a valid Patterned username; "
-        "expected lowercase letters (got 'Bad')",
-        "services.patterned[1].usernames[2]: not a valid Patterned username; "
-        "expected lowercase letters (got 'no_way')",
-        "services.patterned[1].claim: Patterned does not support claiming",
+        "expected lowercase letters (got 'no_way'); skipping it",
+        "services.patterned[1]: no valid usernames left; skipping patterned#2",
     ]
 
 
+@pytest.mark.usefixtures("patterned")
+def test_invalid_usernames_are_not_logged_when_the_file_is_invalid(
+    logs: list[tuple[str, str]],
+) -> None:
+    assert errors_for(
+        {
+            "services": {
+                "patterned": [
+                    {"usernames": ["Bad"], "delay": 1},
+                    {"usernames": ["ok"], "delay": 1, "claim": True},
+                ]
+            }
+        }
+    ) == ["services.patterned[1].claim: Patterned does not support claiming"]
+    assert logged_errors(logs) == []
+
+
 def test_username_pattern_without_rule(
-    patterned: type[Service], monkeypatch: pytest.MonkeyPatch
+    patterned: type[Service],
+    monkeypatch: pytest.MonkeyPatch,
+    logs: list[tuple[str, str]],
 ) -> None:
     monkeypatch.setattr(patterned, "username_rule", None)
 
-    assert errors_for(
-        {"services": {"patterned": {"usernames": ["Bad"], "delay": 1}}}
-    ) == ["services.patterned.usernames[0]: not a valid Patterned username (got 'Bad')"]
+    parse_config(
+        {"services": {"patterned": {"usernames": ["ok", "Bad"], "delay": 1}}},
+        registry(),
+    )
+
+    assert logged_errors(logs) == [
+        "services.patterned.usernames[1]: not a valid Patterned username "
+        "(got 'Bad'); skipping it"
+    ]
 
 
 @pytest.mark.usefixtures("patterned")

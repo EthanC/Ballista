@@ -19,7 +19,7 @@ Ballista watches for usernames to become available, notifies you on Discord, and
 | [X](https://x.com/)                   | `x`        | 5-15 letters, digits or `_`.                                                              |
 | [YouTube](https://www.youtube.com/)   | `youtube`  | Handles without the `@`: 3-30 letters, digits, `_`, `-` or `.`.                           |
 
-None of them support claiming yet or need extra keys. Ballista refuses to start if a username breaks the service's rules. Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
+None of them support claiming yet or need extra keys. Ballista logs an error for each username that breaks the service's rules and skips it (`config.toml` is left as is). Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
 
 ## Setup
 

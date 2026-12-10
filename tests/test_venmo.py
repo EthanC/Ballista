@@ -45,7 +45,7 @@ def test_accepts_registrable_usernames(username: str) -> None:
 def test_rejects_unregistrable_usernames(username: str) -> None:
     assert username_errors("venmo", username) == [
         "services.venmo.usernames[0]: not a valid Venmo username; expected 5-30 "
-        f"letters, digits, hyphens or underscores (got {username!r})"
+        f"letters, digits, hyphens or underscores (got {username!r}); skipping it"
     ]
 
 

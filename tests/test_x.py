@@ -81,7 +81,7 @@ def test_accepts_registrable_usernames(username: str) -> None:
 def test_rejects_unregistrable_usernames(username: str) -> None:
     assert username_errors("x", username) == [
         "services.x.usernames[0]: not a valid X username; expected 5-15 letters, "
-        f"digits or underscores (got {username!r})"
+        f"digits or underscores (got {username!r}); skipping it"
     ]
 
 

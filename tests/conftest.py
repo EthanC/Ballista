@@ -10,7 +10,7 @@ import pytest
 from loguru import logger
 from niquests import AsyncSession, Response
 
-from ballista.config import ConfigError, Instance, InstanceConfig, parse_config
+from ballista.config import Instance, InstanceConfig, parse_config
 from ballista.models import Availability, ClaimResult
 from ballista.notifier import Event, Notifier
 from ballista.ratelimit import RateLimiter
@@ -314,12 +314,18 @@ def stub_service[S: Service[Any]](
 
 
 def username_errors(slug: str, username: str) -> list[str]:
-    """Startup errors for one ``slug`` instance watching only ``username``."""
+    """Errors logged at startup about ``username``, in one ``slug`` instance that
+    watches only it (an invalid name is logged and left out)."""
+    logged: list[str] = []
+    handler: int = logger.add(
+        lambda message: logged.append(message.record["message"]), level="ERROR"
+    )
+
     try:
         parse_config(
             {"services": {slug: {"usernames": [username], "delay": 60}}}, registry()
         )
-    except ConfigError as e:
-        return e.errors
+    finally:
+        logger.remove(handler)
 
-    return []
+    return [line for line in logged if line.startswith(f"services.{slug}.usernames[")]

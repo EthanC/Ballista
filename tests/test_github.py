@@ -48,7 +48,7 @@ def test_rejects_unregistrable_usernames(username: str) -> None:
     assert username_errors("github", username) == [
         "services.github.usernames[0]: not a valid GitHub username; expected 1-39 "
         "letters, digits or single hyphens, not starting or ending with a hyphen "
-        f"(got {username!r})"
+        f"(got {username!r}); skipping it"
     ]
 
 
