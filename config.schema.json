@@ -210,7 +210,7 @@
             {
               "allOf": [
                 {
-                  "$ref": "#/definitions/InstanceConfig"
+                  "$ref": "#/definitions/YouTubeConfig"
                 },
                 {
                   "properties": {
@@ -227,7 +227,7 @@
               "items": {
                 "allOf": [
                   {
-                    "$ref": "#/definitions/InstanceConfig"
+                    "$ref": "#/definitions/YouTubeConfig"
                   },
                   {
                     "properties": {
@@ -316,6 +316,86 @@
     "NonEmptyStr": {
       "minLength": 1,
       "type": "string"
+    },
+    "YouTubeConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "usernames": {
+          "description": "Usernames to check, highest claim priority first.",
+          "items": {
+            "$ref": "#/definitions/NonEmptyStr"
+          },
+          "minItems": 1,
+          "title": "Usernames",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "webhooks": {
+          "default": [],
+          "description": "Discord webhook URLs that receive this instance's notifications.",
+          "items": {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Webhooks",
+          "type": "array"
+        },
+        "claim": {
+          "default": false,
+          "description": "Claim usernames as soon as they are found available.",
+          "title": "Claim",
+          "type": "boolean"
+        },
+        "check_before_claim": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With claim = true: check that a name is available before claiming it (true),\nor try to claim it straight away (false). Leave unset for the service's default.",
+          "title": "Check Before Claim"
+        },
+        "confirmations": {
+          "default": 3,
+          "description": "Times in a row a name must look available before you are notified, when\nonly low-confidence checks (such as a missing profile page) can see it.",
+          "minimum": 1,
+          "title": "Confirmations",
+          "type": "integer"
+        },
+        "delay": {
+          "description": "Seconds to wait between username queries.",
+          "minimum": 0,
+          "title": "Delay",
+          "type": "number"
+        },
+        "api_key": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube Data API v3 key (optional). When set, handles are also checked\nthrough the API, so a free handle is reported without waiting for repeated\nresults. Each check spends one of the key's 10,000 free daily quota units.",
+          "title": "Api Key"
+        }
+      },
+      "required": [
+        "usernames",
+        "delay"
+      ],
+      "title": "YouTubeConfig",
+      "type": "object"
     }
   }
 }

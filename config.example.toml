@@ -52,3 +52,6 @@ delay = 120
 usernames = ["XXXXXXXX"]
 webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
 delay = 60
+# Optional YouTube Data API v3 key: confirms free handles without waiting for
+# repeated results. Each check spends one of the key's 10,000 daily quota units.
+# api_key = "XXXXXXXX"

@@ -19,7 +19,7 @@ Ballista watches for usernames to become available, notifies you on Discord, and
 | [X](https://x.com/)                   | `x`        | 5-15 letters, digits or `_`.                                                              |
 | [YouTube](https://www.youtube.com/)   | `youtube`  | Handles without the `@`: 3-30 letters, digits, `_`, `-` or `.`.                           |
 
-None of them support claiming yet or need extra keys. Ballista logs an error for each username that breaks the service's rules and skips it (`config.toml` is left as is). Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
+None of them support claiming yet. YouTube optionally takes an `api_key` ([YouTube Data API v3](https://developers.google.com/youtube/v3/getting-started) key) to confirm handles faster; each check uses one of its 10,000 free daily quota units. Ballista logs an error for each username that breaks the service's rules and skips it (`config.toml` is left as is). Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
 
 ## Setup
 

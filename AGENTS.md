@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What Ballista is
 
-Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, Mastodon (mastodon.social), Snapchat, Venmo, X and YouTube, all check-only (none claim yet).
+Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, Mastodon (mastodon.social), Snapchat, Venmo, X and YouTube, all check-only (none claim yet); YouTube takes an optional Data API key.
 
 ## Layout
 
@@ -30,7 +30,7 @@ src/ballista/
     snapchat.py      weak: HEAD snapchat.com/@<name>
     venmo.py         reliable: GET api.venmo.com/v1/users/<name>; weak: HEAD venmo.com/u/<name>
     x.py             reliable: GET api.x.com/i/users/username_available.json (signup validator); weak: HEAD x.com/<name>
-    youtube.py       HEAD youtube.com/@<handle>: 404 free, 200 taken; Google "sorry" redirect = rate limit
+    youtube.py       reliable (api_key only): Data API channels?forHandle= (own 9s floor); weak: HEAD youtube.com/@<handle>
 tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier,
                      stub_service(), username_errors()
 ```
@@ -207,7 +207,7 @@ class Example(Service[ExampleConfig]):
 - `current_username()` is required whenever `claim()` is overridden (`TypeError` at import otherwise): return the name the account holds now, or None if the service cannot say. The runner uses it at startup to restore the held name, and to settle a `claim()` that raised: right after it, and again each time the name is seen unavailable, so a name another account won becomes a failed claim instead of blocking forever. The runner owns and closes `self.session`, one per instance, so cookies and credentials never leak between instances.
 - Return `UNKNOWN` for ambiguous responses; never guess `AVAILABLE`. Other exceptions from a check are logged by the runner and count as `UNKNOWN`. From `claim()`, return `FAILED` for a rejection that is not positively "name taken", and let unexpected errors raise: an exception leaves the outcome unknown, the runner settles it with `current_username()` or a re-check, and until settled it claims no lower-priority name. The exception's type and message are sent in full as the notification detail.
 - Services are stateless with respect to priority, notifications and pacing; the runner owns all of that.
-- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). `stub_service(Service, monkeypatch, status, headers, body)` from `tests.conftest` builds the service on a session whose every request returns that status, headers and body, and records what was sent (`Sent(method, url, params, allow_redirects)`); `username_errors(slug, name)` returns the startup errors for one name. Cover each status mapping of every check, each `claim()` outcome, the rate-limit signal and its `retry_after`, and names on both sides of `username_pattern`.
+- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). `stub_service(Service, monkeypatch, status, headers, body, config={...})` from `tests.conftest` builds the service (with any extra config keys) on a session whose every request returns that status, headers and body, and records what was sent (`Sent(method, url, params, allow_redirects)`, plus the request `headers`, which equality ignores); `username_errors(slug, name)` returns the startup errors for one name. Cover each status mapping of every check, each `claim()` outcome, the rate-limit signal and its `retry_after`, and names on both sides of `username_pattern`.
 
 ## Secrets
 

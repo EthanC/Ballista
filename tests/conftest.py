@@ -282,6 +282,8 @@ class Sent:
     url: str
     params: object
     allow_redirects: object
+    headers: object = field(default=None, compare=False)
+    """Request headers passed by the service (not compared, so most tests omit them)."""
 
 
 def http_response(
@@ -303,27 +305,35 @@ def stub_service[S: Service[Any]](
     status: int,
     headers: Mapping[str, str] | None = None,
     body: bytes = b"",
+    *,
+    config: Mapping[str, Any] | None = None,
 ) -> tuple[S, list[Sent]]:
     """An instance of ``service`` whose session answers every request with
     ``status``, ``headers`` and ``body`` instead of touching the network, and the
-    requests it sent."""
+    requests it sent. ``config`` adds service-specific config keys."""
     session: AsyncSession = AsyncSession()
     sent: list[Sent] = []
 
     async def request(method: str, url: str, **kwargs: Any) -> Response:
         sent.append(
-            Sent(method, url, kwargs.get("params"), kwargs.get("allow_redirects"))
+            Sent(
+                method,
+                url,
+                kwargs.get("params"),
+                kwargs.get("allow_redirects"),
+                kwargs.get("headers"),
+            )
         )
 
         return http_response(status, headers, body)
 
     monkeypatch.setattr(session, "request", request)
 
-    config: InstanceConfig = service.config_model.model_validate(
-        {"usernames": ["placeholder"], "delay": 0}
+    validated: InstanceConfig = service.config_model.model_validate(
+        {"usernames": ["placeholder"], "delay": 0, **(config or {})}
     )
 
-    return service(config, session), sent
+    return service(validated, session), sent
 
 
 def username_errors(slug: str, username: str) -> list[str]:
