@@ -1,0 +1,197 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repository.
+
+## What Ballista is
+
+Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. The repository currently ships the framework only: no real service modules exist yet.
+
+## Layout
+
+```
+src/ballista/
+  __init__.py        __version__ (read from package metadata)
+  __main__.py        main(): asyncio.run(Ballista().run()), exit code
+  app.py             Ballista orchestrator: settings, logging, discovery, config, TaskGroup, signals
+  settings.py        Settings (pydantic-settings): env vars and .env
+  config.py          config.toml loading: InstanceConfig, Instance, ConfigError, load_config/parse_config
+  log.py             Loguru setup, stdlib interception, async Discord log sink
+  http.py            create_session(): niquests AsyncSession factory
+  notifier.py        Event, build_message(), Notifier (Clyde Components v2)
+  models.py          Availability (StrEnum), ClaimResult (dataclass)
+  ratelimit.py       RateLimiter (per service), RateLimited (exception)
+  runner.py          InstanceRunner: the check/claim/notify loop for one instance
+  schema.py          build_schema(): config.toml JSON Schema (config.schema.json)
+  services/
+    __init__.py      discover(), registry()
+    base.py          Service ABC; subclasses register themselves by slug
+tests/               pytest suite; conftest.py holds FakeService, Script, FakeClock, RecordingNotifier
+```
+
+## Commands
+
+```sh
+uv sync                    # install runtime + dev dependencies
+uv run ballista            # run (also: uv run python -m ballista)
+uv run pytest              # tests
+uv run ruff check          # lint (import sorting)
+uv run ruff format         # format
+uv run ty check            # type check src/ and tests/
+```
+
+All four checks (`ruff check`, `ruff format --check`, `ty check`, `pytest`) must pass; CI runs exactly these.
+
+## Stack (do not swap)
+
+| Concern        | Use                                          | Not                                  |
+| -------------- | -------------------------------------------- | ------------------------------------ |
+| Python         | 3.15+, always the latest release             | compatibility shims for older Pythons |
+| Packaging      | uv, `uv_build` backend, `uv.lock` committed  | pip, poetry, hatch                   |
+| HTTP           | niquests `AsyncSession` (from the runner)    | httpx, aiohttp, requests             |
+| Logging        | Loguru; `loguru-discord` for the Discord sink | stdlib `logging` directly, print()   |
+| Discord        | discord-clyde (`Webhook.execute_async`)      | hand-built webhook JSON              |
+| Config         | pydantic / pydantic-settings, `tomllib`      | dataclass parsing, other TOML libs   |
+| Lint / types   | ruff, ty                                     | mypy, pyright, black, isort          |
+| Tests          | pytest + pytest-asyncio (`asyncio_mode = "auto"`) | unittest                        |
+
+Add a dependency with `uv add <pkg>` (or `uv add --dev`) so `pyproject.toml` and `uv.lock` change together. The container image is Alpine (musl): a new dependency with native code must publish musllinux wheels, because the image has no build tools.
+
+## Python version
+
+Ballista supports only the latest Python release, currently 3.15. When a new version ships, move these together in one change: `requires-python` in `pyproject.toml` (`>=3.N`; ruff and ty infer their target from it), `.python-version`, both `FROM python:3.N-alpine…` lines in the `Dockerfile`, then `uv lock` and all four checks. CI's uv reads `.python-version`. Hold back only if a runtime dependency has no musllinux wheel for the new version, and say so in the change.
+
+## Code conventions
+
+- Async throughout; never block the event loop (no `time.sleep`, no sync HTTP).
+- Full type hints on every function, attribute and non-obvious local. ty must pass with no `# type: ignore` / `# ty: ignore`, except where a third-party stub gap forces one, with a comment saying so.
+- Target the latest Python (currently 3.15) and use its features freely; never add fallbacks, `sys.version_info` checks or backports for older versions.
+- Annotations are lazily evaluated (PEP 649), so do not add `from __future__ import annotations`; import types only needed for annotations under `if TYPE_CHECKING:`. Use PEP 695 syntax (`class Foo[T]`, `type Alias = ...`).
+- Docstrings on every module, class and public function; attribute docstrings on config fields.
+- Logging levels (Loguru): `success` for positive outcomes (available, claimed), `info` for progress and state changes, `debug` for repeated unchanged results and delivery details, `trace` for raw payloads, `warning` for rate limits and suspect config, `logger.opt(exception=e).error(...)` for failures. Prefix instance-scoped messages with the instance label (`f"{self.label}: ..."`). Tracebacks are logged in full (`backtrace` and `diagnose`) on the console and the Discord log webhook.
+- Keep formatting to `ruff format`; keep imports sorted (`ruff check --fix`).
+
+## Adding a service
+
+Drop one module into `src/ballista/services/` (no registration elsewhere; modules starting with `_` are skipped). Subclass `Service`; it registers itself by `slug` on import.
+
+```python
+from niquests import Response
+
+from ballista.config import InstanceConfig
+from ballista.models import Availability, ClaimResult
+from ballista.ratelimit import RateLimited
+from ballista.services.base import Service
+
+
+class ExampleConfig(InstanceConfig):
+    token: str | None = None  # service-specific config.toml key
+
+
+class Example(Service[ExampleConfig]):
+    slug = "example"  # config.toml key: [[services.example]]
+    name = "Example"  # display name
+    min_interval = 2.0  # rate-limit floor, seconds between queries (required)
+    color = "1D9BF0"  # notification accent (optional)
+    icon_url = "https://example.com/icon.png"  # notification thumbnail (optional)
+    config_model = ExampleConfig  # only when the service has extra keys
+
+    async def check(self, username: str) -> Availability:
+        response: Response = await self.session.get(
+            f"https://example.com/api/users/{username}"
+        )
+
+        if response.status_code == 429:
+            raise RateLimited(self.retry_after(response))
+
+        if response.status_code == 404:
+            return Availability.AVAILABLE
+
+        if response.status_code == 200:
+            return Availability.UNAVAILABLE
+
+        return Availability.UNKNOWN
+
+    async def claim(
+        self, username: str
+    ) -> ClaimResult:  # optional: enables claim = true
+        ...
+
+    async def current_username(self) -> str | None:  # required with claim()
+        ...
+
+    def profile_url(self, username: str) -> str | None:  # optional: adds a link button
+        return f"https://example.com/{username}"
+```
+
+- `slug`, `name` and `min_interval` are required; a missing or invalid attribute, or a duplicate slug, raises `TypeError` at import.
+- `supports_claim` is derived from whether `claim()` is overridden; `claim = true` in config is rejected for services that do not override it.
+- `setup()` runs before the first query (log in, fetch tokens); `close()` runs at the end. A failing `setup()` is retried with backoff (it may raise `RateLimited`), so it must be safe to call again; in `RUN_ONCE` mode it is retried 3 times, then the failure ends the instance.
+- `current_username()` is required whenever `claim()` is overridden (`TypeError` at import otherwise): return the name the account holds now, or None if the service cannot say. The runner uses it at startup to restore the held name, and to settle a `claim()` that raised: right after it, and again each time the name is seen unavailable, so a name another account won becomes a failed claim instead of blocking forever. The runner owns and closes `self.session`, one per instance, so cookies and credentials never leak between instances.
+- Return `UNKNOWN` for ambiguous responses; never guess `AVAILABLE`. Other exceptions from `check()` are logged by the runner and count as `UNKNOWN`; an exception from `claim()` leaves the outcome unknown: the runner settles it with `current_username()` or a re-check, and until settled it claims no lower-priority name. The exception's type and message are sent in full as the notification detail.
+- Services are stateless with respect to priority, notifications and pacing; the runner owns all of that.
+- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). Mock at the session level, e.g. pass a fake object with async `get`/`post` returning `niquests.Response` objects with the needed status and headers.
+
+## Secrets
+
+- Only service credentials (tokens, passwords, cookies, API keys) are secrets. Never log them or put them in notifications, exception messages or URLs that end up in either.
+- Discord webhook URLs are not secrets: they are cheap to reroll, so logs, tracebacks, startup errors and notifications may show them. Still keep them out of the repository.
+- Type every credential field in a service's `config_model` as `pydantic.SecretStr` (call `.get_secret_value()` only where the request is built). Its repr is masked, so it stays hidden in `diagnose` tracebacks and in config errors, which otherwise show the rejected value.
+- Errors at startup name the key and the bad value (`describe_input()` in `config.py`), except for secret fields and whole tables.
+
+## Configuration rules
+
+- Environment variables (`settings.py`) are app-wide only: logging, `CONFIG_PATH`, `RUN_ONCE`. Anything per service or per instance goes in `config.toml`.
+- `config.toml` holds `[[services.<slug>]]` instances (a single `[services.<slug>]` table is one instance). Instances have no configurable name: always refer to one as `<slug>#<n>` (`Instance.label`, `n` from 1 in file order) in logs, notifications and docs. Every entry is validated against the service's `config_model` (`extra="forbid"`, frozen). All errors are collected and reported together with their location (`services.x[1].delay`); startup fails on any error.
+- `usernames` order is claim priority, highest first. The upgrade semantics live in `runner.py`, not in services: claiming index `i` drops `i` and everything after it; earlier names keep being checked and replace the claim if they free up; the instance ends when index 0 is claimed; a failed claim drops nothing. With `claim = false`, order is only check order.
+- Notifications (`Event`: available, claimed, claim failed, claim unconfirmed) fire on transitions only (to available; claim failure or unconfirmed claim once per availability window). `UNKNOWN` never changes the last known state.
+- Unconfirmed claims: when `claim()` raises, the runner asks `current_username()`, then re-checks the name. If neither settles it, it sends one `CLAIM_UNCONFIRMED`, only reports (never claims) lower-priority names, and asks again each time the name is seen unavailable, sending `CLAIMED` or `CLAIM_FAILED` once it knows.
+- Restarts: claim progress lives only in memory. At startup (with `claim = true`) the runner calls `current_username()` and holds the matching name, dropping it and everything after it. If the service returns None or errors, it logs a warning and starts with every name in rotation.
+- `config.toml` is gitignored (it holds webhooks and credentials); document new keys in `config.example.toml` and `README.md`.
+- `config.schema.json` (draft-07, referenced by `#:schema` in `config.example.toml`) is generated from the registry and each `config_model`. Regenerate it with `uv run python -m ballista.schema config.schema.json` after adding a service or changing a config model; `tests/test_schema.py` fails when it is stale. Field descriptions come from attribute docstrings, so write them for users.
+
+## Documentation
+
+- `README.md` is for people running Ballista: what it does, supported services, setup, and every `config.toml` key and env var, in plain language. No internals (runner state, settling logic, limiter behaviour, error formats, module names); those belong here.
+- Update `README.md` only for user-visible changes: a new or removed service, config key, env var or feature, or changed setup. Internal changes update this file only.
+- Keep the README short: one line per key in its tables, a sentence or two per behaviour. List each new service under **Supported services** with any extra keys it accepts.
+
+## Rate-limit rules
+
+- Set `min_interval` from the service's documented limit, or from observed behaviour when undocumented (err on the slow side). It is shared by every instance of the service.
+- On HTTP 429 or a service-specific throttle signal, raise `RateLimited(retry_after)`, passing `Service.retry_after(response)` or the service's own hint. The core pauses every instance of that service, uses exponential backoff with jitter when no usable hint is given (hints under 1s count as missing; hints are capped at one hour), and retries the query after the pause. Consecutive rate limits are counted per instance; only the pause is shared.
+- Never sleep and retry inside a service, never call the session in a loop to "try again", and never bypass the shared `RateLimiter`. The session's automatic retries cover only 502/503/504 and connection errors; 429 is never retried there.
+- A configured `delay` is a preference; the limiter always enforces the floor and active pauses on top of it. Claims skip the floor but wait out pauses.
+
+## Container constraints
+
+- The image (`Dockerfile`) is two-stage `python:3.15-alpine3.25`; uv exists only in the builder. `compose.yaml` uses `restart: on-failure` because a clean exit (run-once pass, every top name claimed) must not restart. The runtime runs `ballista` as PID 1 with SIGINT/SIGTERM handled in `app.py`.
+- It must run as any UID (`user:` in compose) with a read-only root filesystem: write nothing to disk at runtime (no caches, state files or bytecode; `HOME=/tmp`). Keep state in memory.
+- Configuration arrives via env vars and a read-only `/config/config.toml` mount.
+
+## Testing
+
+- `tests/conftest.py` registers `FakeService` (slug `fake`, claim support, a scripted `current_username()`, `FakeConfig` with a `token` key) and `NoClaimService` (slug `noclaim`). Script behaviour per username with the `script` fixture; drive time with the `clock` fixture (`FakeClock`, whose `sleep` advances virtual time); capture logs with the `logs` fixture; record notifications with `RecordingNotifier`.
+- The autouse `isolated_registry` fixture undoes services registered inside a test, so tests may define throwaway `Service` subclasses.
+- `tests` is a package: import helpers with `from tests.conftest import ...`.
+- Never make real network calls in tests; patch `Webhook.execute_async` for notifier tests.
+
+## Git
+
+- Work on the currently checked-out branch; do not create branches unless explicitly asked.
+- Commit only when asked. Never commit `config.toml`, `.env`, or anything containing webhook URLs or credentials.
+- Write commit messages in [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) style (earlier history predates this):
+
+  ```
+  <type>(<scope>)!: <description>
+
+  <body>
+
+  <footer>
+  ```
+
+  - `type`: `feat` (new behaviour, including a new service), `fix`, `refactor`, `perf`, `test`, `docs`, `build` (packaging, `pyproject.toml`, `uv.lock`, `Dockerfile`), `ci`, `chore`, `revert`.
+  - `scope` (optional): the module or area touched, e.g. `runner`, `notifier`, `ratelimit`, `config`, `log`, `services`, or a service slug for a single service (`feat(x): add X service`), `docker`, `deps`.
+  - `description`: imperative mood, lowercase first word, no trailing period, the whole header at most 72 characters.
+  - `body` (optional): what changed and why, wrapped at 72 characters.
+  - Breaking changes (to `config.toml` keys, env vars, the `Service` API or container behaviour): add `!` after the type or scope, and a `BREAKING CHANGE: <what users must do>` footer.
+  - One logical change per commit. A dependency bump is `build(deps): bump <pkg> to <version>`.

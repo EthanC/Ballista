@@ -1,0 +1,39 @@
+#:schema https://raw.githubusercontent.com/EthanC/Ballista/main/config.schema.json
+# Ballista service configuration. Copy to config.toml and edit.
+#
+# The #:schema line above enables completion and validation in editors with a TOML
+# language server (e.g. Taplo / Even Better TOML, Tombi).
+#
+# Each [[services.<slug>]] block is one independent instance of a service, with its
+# own usernames, webhooks, claim setting and delay. Repeat the block for more
+# instances. A single [services.<slug>] table is also accepted for one instance.
+# Instances are identified in logs and notifications as <slug>#<n>, numbered from 1
+# in the order they appear (e.g. example#1, example#2).
+#
+# Keys shared by every service:
+#   usernames  Usernames to check, highest claim priority first.
+#   webhooks   Discord webhook URLs that receive notifications (optional).
+#   claim      Claim names as soon as they are available (default false; only on
+#              services that support claiming).
+#   delay      Seconds between username queries. The service's own rate limit
+#              always wins if it is stricter.
+#
+# When claim = true, claiming the name at position i drops it and every name after
+# it; names before it keep being checked and are claimed if they free up, replacing
+# the earlier claim. The instance stops once its first name is claimed.
+#
+# Services may accept extra keys (e.g. credentials); see the service's docs.
+
+# example#1
+[[services.example]]
+usernames = ["XXXXXXXX", "YYYYYYYY", "ZZZZZZZZ"]
+webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
+claim = true
+delay = 30
+
+# example#2
+[[services.example]]
+usernames = ["AAAAAAAA"]
+webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
+claim = false
+delay = 120

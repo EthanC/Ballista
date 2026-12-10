@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Ballista configuration",
+  "description": "Service instances for Ballista (config.toml).",
+  "type": "object",
+  "properties": {
+    "services": {
+      "description": "Service instances, keyed by service slug.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {}
+}

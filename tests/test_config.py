@@ -1,0 +1,240 @@
+"""config.toml loading and validation."""
+
+from pathlib import Path
+from textwrap import dedent
+from typing import Any
+
+import pytest
+
+from ballista.config import ConfigError, Instance, load_config, parse_config
+from ballista.services import registry
+from tests.conftest import FakeConfig, FakeService, NoClaimService
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    """Write a config.toml and return its path."""
+    path: Path = tmp_path / "config.toml"
+
+    path.write_text(dedent(text), encoding="utf-8")
+
+    return path
+
+
+def errors_for(data: dict[str, Any]) -> list[str]:
+    """Return the ConfigError messages raised for ``data``."""
+    with pytest.raises(ConfigError) as caught:
+        parse_config(data, registry())
+
+    return caught.value.errors
+
+
+def test_name_key_is_rejected() -> None:
+    assert errors_for(
+        {"services": {"fake": {"name": "snipe", "usernames": ["a"], "delay": 1}}}
+    ) == ["services.fake.name: Extra inputs are not permitted (got 'snipe')"]
+
+
+def test_valid_multi_instance_file(tmp_path: Path) -> None:
+    path: Path = write(
+        tmp_path,
+        """
+        [[services.fake]]
+        usernames = ["foo", "bar"]
+        webhooks = ["https://discord.com/api/webhooks/1/abc"]
+        claim = true
+        delay = 30
+
+        [[services.fake]]
+        usernames = ["baz"]
+        delay = 120.5
+
+        [[services.noclaim]]
+        usernames = ["qux"]
+        webhooks = ["https://discord.com/api/webhooks/2/def"]
+        delay = 10
+        """,
+    )
+
+    instances: list[Instance] = load_config(path, registry())
+
+    assert [(i.service, i.label, i.location) for i in instances] == [
+        (FakeService, "fake#1", "services.fake[0]"),
+        (FakeService, "fake#2", "services.fake[1]"),
+        (NoClaimService, "noclaim#1", "services.noclaim[0]"),
+    ]
+
+    first = instances[0].config
+
+    assert first.usernames == ["foo", "bar"]
+    assert [str(url) for url in first.webhooks] == [
+        "https://discord.com/api/webhooks/1/abc"
+    ]
+    assert first.claim is True
+    assert first.delay == 30
+    assert instances[1].config.claim is False
+    assert instances[1].config.webhooks == []
+    assert instances[1].config.delay == 120.5
+
+
+def test_single_table_form(tmp_path: Path) -> None:
+    path: Path = write(
+        tmp_path,
+        """
+        [services.fake]
+        usernames = ["foo"]
+        delay = 5
+        """,
+    )
+
+    [instance] = load_config(path, registry())
+
+    assert instance.label == "fake#1"
+    assert instance.location == "services.fake"
+    assert instance.config.usernames == ["foo"]
+
+
+def test_empty_file_has_no_instances(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, ""), registry()) == []
+
+
+def test_service_specific_keys_are_typed() -> None:
+    [instance] = parse_config(
+        {"services": {"fake": [{"usernames": ["foo"], "delay": 1, "token": "secret"}]}},
+        registry(),
+    )
+
+    assert isinstance(instance.config, FakeConfig)
+    assert instance.config.token == "secret"
+
+
+def test_usernames_are_stripped() -> None:
+    [instance] = parse_config(
+        {"services": {"fake": {"usernames": ["  foo "], "delay": 1}}}, registry()
+    )
+
+    assert instance.config.usernames == ["foo"]
+
+
+def test_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        load_config(tmp_path / "missing.toml", registry())
+
+    assert caught.value.errors == ["file not found"]
+
+
+def test_invalid_toml(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="invalid TOML"):
+        load_config(write(tmp_path, "[services.fake\n"), registry())
+
+
+def test_unknown_service_lists_known_slugs() -> None:
+    assert errors_for({"services": {"nope": {"usernames": ["a"], "delay": 1}}}) == [
+        "services.nope: unknown service 'nope' (known services: fake, noclaim)"
+    ]
+
+
+def test_invalid_values_name_their_location() -> None:
+    errors: list[str] = errors_for(
+        {
+            "services": {
+                "fake": [
+                    {"usernames": ["a"], "delay": 1},
+                    {"usernames": ["a", ""], "delay": -1, "webhooks": ["not a url"]},
+                ]
+            }
+        }
+    )
+
+    assert any(e.startswith("services.fake[1].delay: ") for e in errors)
+    assert any(e.startswith("services.fake[1].usernames[1]: ") for e in errors)
+    assert any(e.startswith("services.fake[1].webhooks[0]: ") for e in errors)
+    assert not any(e.startswith("services.fake[0]") for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"delay": 1}, "services.fake.usernames: Field required"),
+        (
+            {"usernames": [], "delay": 1},
+            "services.fake.usernames: List should have at least 1 item",
+        ),
+        ({"usernames": ["a"]}, "services.fake.delay: Field required"),
+        ({"usernames": ["a"], "delay": float("inf")}, "services.fake.delay: "),
+        ({"usernames": ["a", "b", "a"], "delay": 1}, "duplicate usernames: a"),
+        (
+            {"usernames": ["a"], "delay": 1, "typo": True},
+            "services.fake.typo: Extra inputs",
+        ),
+    ],
+)
+def test_instance_validation(entry: dict[str, Any], expected: str) -> None:
+    errors: list[str] = errors_for({"services": {"fake": entry}})
+
+    assert len(errors) == 1
+    assert expected in errors[0]
+
+
+def test_claim_on_service_without_claim_support() -> None:
+    assert errors_for(
+        {"services": {"noclaim": {"usernames": ["a"], "delay": 10, "claim": True}}}
+    ) == ["services.noclaim.claim: No Claim does not support claiming"]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"services": []}, "services: must be a table"),
+        (
+            {"services": {"fake": 3}},
+            "services.fake: must be a table or an array of tables",
+        ),
+        ({"services": {"fake": [3]}}, "services.fake[0]: must be a table"),
+        ({"service": {}}, "service: unknown top-level key"),
+    ],
+)
+def test_structural_errors(data: dict[str, Any], expected: str) -> None:
+    errors: list[str] = errors_for(data)
+
+    assert any(error.startswith(expected) for error in errors), errors
+
+
+def test_all_errors_are_reported_together() -> None:
+    errors: list[str] = errors_for(
+        {
+            "services": {
+                "nope": {},
+                "fake": [{"usernames": ["a"], "delay": -1}, {"delay": 1}],
+            }
+        }
+    )
+
+    assert len(errors) == 3
+
+
+def test_warnings_for_low_delay_and_missing_webhooks(
+    logs: list[tuple[str, str]],
+) -> None:
+    parse_config(
+        {
+            "services": {
+                "fake": [
+                    {"usernames": ["a"], "delay": 0.5},
+                    {
+                        "usernames": ["b"],
+                        "delay": 5,
+                        "webhooks": ["https://discord.com/api/webhooks/1/abc"],
+                    },
+                ]
+            }
+        },
+        registry(),
+    )
+
+    warnings: list[str] = [message for level, message in logs if level == "WARNING"]
+
+    assert len(warnings) == 2
+    assert warnings[0].startswith(
+        "services.fake[0].delay: 0.5s is below Fake's rate limit"
+    )
+    assert warnings[1].startswith("services.fake[0]: no webhooks configured")

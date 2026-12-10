@@ -1,0 +1,14 @@
+services:
+  ballista:
+    container_name: ballista
+    image: ghcr.io/ethanc/ballista:latest
+    user: "1000:1000"
+    read_only: true
+    restart: on-failure
+    environment:
+      LOG_LEVEL: INFO
+      LOG_DISCORD_WEBHOOK_URL: https://discord.com/api/webhooks/YYYYYYYY/YYYYYYYY
+      LOG_DISCORD_WEBHOOK_LEVEL: WARNING
+      RUN_ONCE: "false"
+    volumes:
+      - ./config.toml:/config/config.toml:ro

@@ -1,69 +1,89 @@
-# Moniker
+# Ballista
 
-![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/EthanC/Moniker/ci.yaml?branch=main) ![Docker Pulls](https://img.shields.io/docker/pulls/ethanchrisp/moniker?label=Docker%20Pulls) ![Docker Image Size (tag)](https://img.shields.io/docker/image-size/ethanchrisp/moniker/latest?label=Docker%20Image%20Size)
+[![CI](https://img.shields.io/github/actions/workflow/status/EthanC/Ballista/ci.yaml?branch=main&label=CI)](https://github.com/EthanC/Ballista/actions/workflows/ci.yaml) [![Container Image](https://img.shields.io/badge/ghcr.io-ethanc%2Fballista-blue?logo=docker&logoColor=white)](https://github.com/EthanC/Ballista/pkgs/container/ballista)
 
-Moniker monitors usernames across various services and reports availability via Discord.
+Ballista watches for usernames to become available, notifies you on Discord, and can claim them for you.
 
--   [Cash App](https://cash.app/)
--   [GitHub](https://github.com/)
--   [Mastodon](https://mastodon.social/)
--   [Snapchat](https://www.snapchat.com/)
--   [Venmo](https://venmo.com/)
--   [X](https://x.com/)
--   [YouTube](https://youtube.com/)
+-   Watch as many usernames as you like, on as many accounts per service as you like.
+-   List names in order of preference: Ballista claims the best one it can get, and keeps trying for better ones.
+-   Run it continuously, or once on a schedule.
 
-<p align="center">
-    <img src="https://i.imgur.com/OzxHboR.png" draggable="false">
-</p>
+**Supported services:** none yet.
 
 ## Setup
 
-Although not required, a [Discord Webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) is recommended for notifications.
-
-Regardless of your chosen setup method, Moniker is intended for use with a task scheduler, such as [cron](https://crontab.guru/).
-
-**Environment Variables:**
-
--   `LOG_LEVEL`: [Loguru](https://loguru.readthedocs.io/en/stable/api/logger.html) severity level to write to the console.
--   `LOG_DISCORD_WEBHOOK_URL`: [Discord Webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) URL to receive log events.
--   `LOG_DISCORD_WEBHOOK_LEVEL`: Minimum [Loguru](https://loguru.readthedocs.io/en/stable/api/logger.html) severity level to forward to Discord.
--   `CASHAPP_USERNAMES`: Comma-separated list of [Cash App](https://cash.app/) $Cashtags to monitor.
--   `GITHUB_USERNAMES`: Comma-separated list of [GitHub](https://github.com/) usernames to monitor.
--   `MASTODON_USERNAMES`: Comma-separated list of [Mastodon](https://mastodon.social/) usernames to monitor.
--   `SNAPCHAT_USERNAMES`: Comma-separated list of [Snapchat](https://www.snapchat.com/) usernames to monitor.
--   `VENMO_USERNAMES`: Comma-separated list of [Venmo](https://www.venmo.com/) usernames to monitor.
--   `X_USERNAMES`: Comma-separated list of [X](https://x.com/) usernames to monitor.
--   `GITHUB_USERNAMES`: Comma-separated list of [Venmo](https://venmo.com/) usernames to monitor.
--   `YOUTUBE_USERNAMES`: Comma-separated list of [YouTube](https://youtube.com/) usernames to monitor.
--   `DISCORD_WEBHOOK_URL`: [Discord Webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) URL to receive available username notifications.
+You need a `config.toml` describing what to watch. A [Discord Webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) is recommended for notifications, but not required.
 
 ### Docker (Recommended)
 
-Modify the following `compose.yaml` example file, then run `docker compose up`.
+Create a `config.toml` (see below), adjust this `compose.yaml`, then run `docker compose up -d`.
 
-```yml
+```yaml
 services:
-  moniker:
-    container_name: moniker
-    image: ethanchrisp/moniker:latest
+  ballista:
+    container_name: ballista
+    image: ghcr.io/ethanc/ballista:latest
+    user: "1000:1000"
+    read_only: true
+    restart: on-failure
     environment:
       LOG_LEVEL: INFO
       LOG_DISCORD_WEBHOOK_URL: https://discord.com/api/webhooks/YYYYYYYY/YYYYYYYY
       LOG_DISCORD_WEBHOOK_LEVEL: WARNING
-      CASHAPP_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      GITHUB_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      MASTODON_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      SNAPCHAT_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      VENMO_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      X_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      YOUTUBE_USERNAMES: XXXXXXXX,YYYYYYYY,ZZZZZZZZ
-      DISCORD_WEBHOOK_URL: https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX
+      RUN_ONCE: "false"
+    volumes:
+      - ./config.toml:/config/config.toml:ro
 ```
 
 ### Standalone
 
-Moniker is built for [Python 3.12](https://www.python.org/) or greater.
+Requires [Python 3.15](https://www.python.org/) or newer and [uv](https://github.com/astral-sh/uv).
 
-1. Install required dependencies using [uv](https://github.com/astral-sh/uv): `uv sync`
-2. Rename `.env.example` to `.env`, then provide the environment variables.
-3. Start Moniker: `python moniker.py`
+1. Install dependencies: `uv sync`
+2. Copy `.env.example` to `.env` and `config.example.toml` to `config.toml`, then fill them in.
+3. Start Ballista: `uv run ballista`
+
+## Configuration
+
+### config.toml
+
+Each `[[services.<service>]]` block is one account to watch with. Repeat the block to add more. See [`config.example.toml`](config.example.toml).
+
+```toml
+[[services.example]]
+usernames = ["first", "second", "third"]
+webhooks = ["https://discord.com/api/webhooks/XXXXXXXX/XXXXXXXX"]
+claim = true
+delay = 30
+```
+
+| Key         | Required | Description                                                                      |
+| ----------- | -------- | -------------------------------------------------------------------------------- |
+| `usernames` | Yes      | Usernames to watch, most wanted first.                                           |
+| `delay`     | Yes      | Seconds between checks. Ballista slows down further if the service requires it. |
+| `webhooks`  | No       | Discord Webhook URLs to notify.                                                  |
+| `claim`     | No       | Claim names as soon as they are available. Defaults to `false`.                  |
+
+Some services need extra keys, such as login credentials. Ballista checks the whole file at startup and lists anything it doesn't accept.
+
+For completion and validation in your editor, keep the `#:schema` line from `config.example.toml` at the top of `config.toml`; it works with TOML language servers such as Taplo (Even Better TOML) and Tombi.
+
+Logs and notifications refer to each block as `<service>#<n>`, numbered from 1 in file order (for example `example#2` is the second `example` block).
+
+**How claiming works:** when Ballista claims a name, it stops watching every name listed after it. Names listed before it are still watched, and if one becomes available, Ballista claims it instead. Once the first name is claimed, that block is done.
+
+**After a restart**, Ballista asks the service which name the account already holds and picks up from there. If the service can't tell it, Ballista logs a warning and watches every name again; remove the claimed name and everything after it from `usernames` to be safe.
+
+You get a notification when a name becomes available, is claimed, or fails to claim; not on every check.
+
+### Environment Variables
+
+Set these in the environment or in a `.env` file.
+
+| Variable                    | Default       | Description                                                                  |
+| --------------------------- | ------------- | ---------------------------------------------------------------------------- |
+| `LOG_LEVEL`                 | `INFO`        | Minimum log level shown in the console.                                      |
+| `LOG_DISCORD_WEBHOOK_URL`   | unset         | Discord Webhook URL that receives logs.                                      |
+| `LOG_DISCORD_WEBHOOK_LEVEL` | `WARNING`     | Minimum log level sent to the Discord Webhook.                               |
+| `CONFIG_PATH`               | `config.toml` | Path to `config.toml` (`/config/config.toml` in the container image).        |
+| `RUN_ONCE`                  | `false`       | `true` checks every name once and exits, for use with a scheduler.           |
