@@ -77,19 +77,57 @@ Ballista supports only the latest Python release, currently 3.15. When a new ver
 - Logging levels (Loguru): `success` for positive outcomes (available, claimed), `info` for progress and state changes, `debug` for repeated unchanged results and delivery details, `trace` for raw payloads, `warning` for rate limits and suspect config, `logger.opt(exception=e).error(...)` for failures. Prefix instance-scoped messages with the instance label (`f"{self.label}: ..."`). Tracebacks are logged in full (`backtrace` and `diagnose`) on the console and the Discord log webhook.
 - Keep formatting to `ruff format`; keep imports sorted (`ruff check --fix`).
 
+## Availability and claiming
+
+This is the target design. The runner, `models.py` and the shipped services predate it (one `check()` per service, a two-outcome `ClaimResult`, check-then-claim, claims that always skip the floor). Bring code into line when it is touched; do not treat the older behaviour as precedent. Names below (`@check`, `Confidence`, `ClaimOutcome`, `check_before_claim`, `confirmations`) are the intended API.
+
+### Choosing check methods
+
+When adding or changing a service, look for methods in this order of preference:
+
+1. **Unauthenticated structured API** (a JSON answer from a signup validator or a lookup endpoint): always best. `Confidence.RELIABLE`.
+2. **Status code of a page or endpoint** (`HEAD` → 404 / 200): good, not perfect; suspended, reserved and deactivated names also answer "not found". `Confidence.WEAK`.
+3. **Authenticated structured API**: `Confidence.RELIABLE`, but not preferred: it needs credentials and puts an account at risk. It runs only on instances that configure those credentials; never make credentials required to check.
+4. **HTML scraping**: last resort, always `Confidence.WEAK`. Never write it without the human's explicit approval for that service and that page; ask first, and record the approval and the reason in the module docstring.
+
+Implement every independent method from 1 and 2 that the service offers (and 3 where credentials exist), not only the best one: a second check exists to veto a false "available". Two checks are independent only when they use different endpoints or mechanisms; `HEAD` and `GET` of the same page are one check. Tier by how the answer is obtained, as above, and say in the check's docstring what it cannot see (reserved names, suspended accounts).
+
+### Confidence (check-only instances)
+
+- A service declares one or more checks, each tagged `Confidence.RELIABLE` or `Confidence.WEAK`, most reliable first. Each check is one query through the shared limiter. The runner combines them; a service never calls one check from another or weighs results itself.
+- Per username, per cycle, checks run in declared order. Any `UNAVAILABLE`, from either tier, settles the name as unavailable and stops the cycle for it, so a taken name costs one query. `UNKNOWN` from a check contributes nothing and the next check runs; all `UNKNOWN` is `UNKNOWN`.
+- No `UNAVAILABLE` and at least one RELIABLE `AVAILABLE`: confirmed, notify at once.
+- Only WEAK `AVAILABLE` results, however many agree: one step towards the instance's `confirmations` (config key, default 3, minimum 1). The `AVAILABLE` notification is sent when that many consecutive cycles have passed, and is marked low confidence. An `UNKNOWN` cycle neither counts nor resets the streak; `UNAVAILABLE` resets it. A RELIABLE `AVAILABLE` during the streak notifies at once, unmarked.
+- One `AVAILABLE` notification per availability window: a low-confidence one is not followed by an upgrade when a RELIABLE check later agrees.
+
+### Claiming (`claim = true`)
+
+- **Claim-first is the default.** The runner does not check before claiming: each cycle it calls `claim()` for every name in rotation, in priority order. Fewer requests, and no gap between seeing a name free and taking it.
+- `claim()` returns a `ClaimResult` with one of three outcomes:
+  - `CLAIMED`: the account now holds the name.
+  - `UNAVAILABLE`: the service said the name is taken, reserved or not registrable. Silent: handled like an unavailable check (`info` on change, `debug` when repeated), no notification, next name.
+  - `FAILED`: anything else (expired credentials, change quota or cooldown, lockout, captcha, unrecognised rejection). Logged at `error`, `CLAIM_FAILED` sent once per run of consecutive failures for that name (a later `CLAIMED` or `UNAVAILABLE` re-arms it), nothing dropped.
+- Return `UNAVAILABLE` only for a rejection the service positively identifies as "name not available". Anything ambiguous is `FAILED`: never let broken credentials pass as a taken name.
+- A polling claim is an ordinary query: it obeys `min_interval`, `delay` and pauses. Exhausted rate-limit retries change no state and send nothing.
+- **Check-first** is the exception, for services where a blind claim is costly: a rejected attempt counts against a username-change quota, repeated rejections trigger a lockout or captcha, or the claim endpoint is limited far harder than the check. Such a service sets `check_before_claim = True`, with a comment giving the reason. Users may override either way per instance with the `check_before_claim` config key (unset: the service's default; set without `claim = true`: a warning).
+- In check-first mode the runner runs only the first declared check each cycle and claims on its first `AVAILABLE`, WEAK or not: no further checks, no `confirmations`. The claim is the authority, and waiting for certainty gives the name away. That claim skips the floor but waits out pauses. A claim that then returns `UNAVAILABLE` is the check's false positive: log it at `info` and carry on.
+- With claiming on, `AVAILABLE` is not notified; the events are `CLAIMED`, `CLAIM_FAILED` and `CLAIM_UNCONFIRMED`. The one exception is a name blocked by a higher-priority unconfirmed claim: it is checked, never claimed, and notified under the confidence rules above.
+- A service that supports claiming still implements its checks: check-only instances, check-first mode, blocked names and settling a raised claim all use them.
+
 ## Adding a service
 
-Drop one module into `src/ballista/services/` (no registration elsewhere; modules starting with `_` are skipped). Subclass `Service`; it registers itself by `slug` on import.
+Read **Availability and claiming** first. Drop one module into `src/ballista/services/` (no registration elsewhere; modules starting with `_` are skipped). Subclass `Service`; it registers itself by `slug` on import.
 
 ```python
 import re
+from urllib.parse import quote
 
 from niquests import Response
 
 from ballista.config import InstanceConfig
-from ballista.models import Availability, ClaimResult
+from ballista.models import Availability, ClaimResult, Confidence
 from ballista.ratelimit import RateLimited
-from ballista.services.base import Service
+from ballista.services.base import Service, check
 
 
 class ExampleConfig(InstanceConfig):
@@ -105,10 +143,36 @@ class Example(Service[ExampleConfig]):
     config_model = ExampleConfig  # only when the service has extra keys
     username_pattern = re.compile(r"[A-Za-z0-9_]{1,15}")  # registrable names (optional)
     username_rule = "1-15 letters, digits or underscores"  # the pattern in words
+    check_before_claim = False  # True only when a blind claim is costly; say why
 
-    async def check(self, username: str) -> Availability:
+    @check(Confidence.RELIABLE)  # declared most reliable first
+    async def validator(self, username: str) -> Availability:
+        """Signup validator: JSON ``available``. Covers reserved names."""
         response: Response = await self.session.get(
-            f"https://example.com/api/users/{username}", allow_redirects=False
+            "https://example.com/api/username_available",
+            params={"username": username},
+            allow_redirects=False,
+        )
+
+        if response.status_code == 429:
+            raise RateLimited(self.retry_after(response))
+
+        if response.status_code != 200:
+            return Availability.UNKNOWN
+
+        match response.json():
+            case {"available": True}:
+                return Availability.AVAILABLE
+            case {"available": False}:
+                return Availability.UNAVAILABLE
+
+        return Availability.UNKNOWN
+
+    @check(Confidence.WEAK)
+    async def profile(self, username: str) -> Availability:
+        """Profile page status. Suspended accounts also answer 404."""
+        response: Response = await self.session.head(
+            f"https://example.com/{quote(username)}", allow_redirects=False
         )
 
         if response.status_code == 429:
@@ -125,7 +189,7 @@ class Example(Service[ExampleConfig]):
     async def claim(
         self, username: str
     ) -> ClaimResult:  # optional: enables claim = true
-        ...
+        ...  # CLAIMED, UNAVAILABLE (positively "name taken") or FAILED
 
     async def current_username(self) -> str | None:  # required with claim()
         ...
@@ -135,14 +199,14 @@ class Example(Service[ExampleConfig]):
 ```
 
 - `slug`, `name` and `min_interval` are required; a missing or invalid attribute, or a duplicate slug, raises `TypeError` at import.
-- Decide availability from status codes or JSON only. Do not scrape or parse HTML: a method that needs it is out of scope for now. For a profile page, send `HEAD` (bodies run to megabytes) with `allow_redirects=False`, so a moved or interstitial page comes back as `UNKNOWN` instead of a followed 200.
+- At least one `@check` method is required. Pick methods and tiers by **Choosing check methods**; HTML scraping needs the human's explicit approval first. For a profile page, send `HEAD` (bodies run to megabytes) with `allow_redirects=False`, so a moved or interstitial page comes back as `UNKNOWN` instead of a followed 200.
 - Set `username_pattern` (matched with `fullmatch`) and `username_rule` whenever the service answers "not found" for names it would never register; otherwise a malformed name is reported available. A configured name that does not match is not fatal: once the file is otherwise valid, each one is logged at `error` (`services.<slug>[i].usernames[j]: not a valid <Name> username; expected <rule> (got '…'); skipping it`) and left out of that instance's in-memory list, priority order kept, until the next start; `config.toml` is never rewritten. An instance left with no usernames is skipped with one more error, and the other instances keep their labels. Check-time code can then assume valid names, but still `quote()` them into URLs.
 - `supports_claim` is derived from whether `claim()` is overridden; `claim = true` in config is rejected for services that do not override it.
 - `setup()` runs before the first query (log in, fetch tokens); `close()` runs at the end. A failing `setup()` is retried with backoff (it may raise `RateLimited`), so it must be safe to call again; in `RUN_ONCE` mode it is retried 3 times, then the failure ends the instance.
 - `current_username()` is required whenever `claim()` is overridden (`TypeError` at import otherwise): return the name the account holds now, or None if the service cannot say. The runner uses it at startup to restore the held name, and to settle a `claim()` that raised: right after it, and again each time the name is seen unavailable, so a name another account won becomes a failed claim instead of blocking forever. The runner owns and closes `self.session`, one per instance, so cookies and credentials never leak between instances.
-- Return `UNKNOWN` for ambiguous responses; never guess `AVAILABLE`. Other exceptions from `check()` are logged by the runner and count as `UNKNOWN`; an exception from `claim()` leaves the outcome unknown: the runner settles it with `current_username()` or a re-check, and until settled it claims no lower-priority name. The exception's type and message are sent in full as the notification detail.
+- Return `UNKNOWN` for ambiguous responses; never guess `AVAILABLE`. Other exceptions from a check are logged by the runner and count as `UNKNOWN`. From `claim()`, return `FAILED` for a rejection that is not positively "name taken", and let unexpected errors raise: an exception leaves the outcome unknown, the runner settles it with `current_username()` or a re-check, and until settled it claims no lower-priority name. The exception's type and message are sent in full as the notification detail.
 - Services are stateless with respect to priority, notifications and pacing; the runner owns all of that.
-- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). `stub_service(Service, monkeypatch, status, headers, body)` from `tests.conftest` builds the service on a session whose every request returns that status, headers and body, and records what was sent (`Sent(method, url, params, allow_redirects)`); `username_errors(slug, name)` returns the startup errors for one name. Cover each status mapping, the rate-limit signal and its `retry_after`, and names on both sides of `username_pattern`.
+- Add tests in `tests/test_<slug>.py` with HTTP mocked (no network in tests). `stub_service(Service, monkeypatch, status, headers, body)` from `tests.conftest` builds the service on a session whose every request returns that status, headers and body, and records what was sent (`Sent(method, url, params, allow_redirects)`); `username_errors(slug, name)` returns the startup errors for one name. Cover each status mapping of every check, each `claim()` outcome, the rate-limit signal and its `retry_after`, and names on both sides of `username_pattern`.
 
 ## Secrets
 
@@ -155,9 +219,10 @@ class Example(Service[ExampleConfig]):
 
 - Environment variables (`settings.py`) are app-wide only: logging, `CONFIG_PATH`, `RUN_ONCE`. Anything per service or per instance goes in `config.toml`.
 - `config.toml` holds `[[services.<slug>]]` instances (a single `[services.<slug>]` table is one instance). Instances have no configurable name: always refer to one as `<slug>#<n>` (`Instance.label`, `n` from 1 in file order) in logs, notifications and docs. Every entry is validated against the service's `config_model` (`extra="forbid"`, frozen). All errors are collected and reported together with their location (`services.x[1].delay`); startup fails on any error. The one exception is a username that breaks the service's `username_pattern`: it is logged and skipped (see Adding a service).
-- `usernames` order is claim priority, highest first. The upgrade semantics live in `runner.py`, not in services: claiming index `i` drops `i` and everything after it; earlier names keep being checked and replace the claim if they free up; the instance ends when index 0 is claimed; a failed claim drops nothing. With `claim = false`, order is only check order.
-- Notifications (`Event`: available, claimed, claim failed, claim unconfirmed) fire on transitions only (to available; claim failure or unconfirmed claim once per availability window). `UNKNOWN` never changes the last known state.
-- Unconfirmed claims: when `claim()` raises, the runner asks `current_username()`, then re-checks the name. If neither settles it, it sends one `CLAIM_UNCONFIRMED`, only reports (never claims) lower-priority names, and asks again each time the name is seen unavailable, sending `CLAIMED` or `CLAIM_FAILED` once it knows.
+- `usernames` order is claim priority, highest first. The upgrade semantics live in `runner.py`, not in services: claiming index `i` drops `i` and everything after it; earlier names keep being checked and replace the claim if they free up; the instance ends when index 0 is claimed; a failed or unavailable claim drops nothing. With `claim = false`, order is only check order.
+- Notifications (`Event`: available, claimed, claim failed, claim unconfirmed) fire on transitions only: to available, once confident (see **Confidence**); claim failure once per run of consecutive failures; unconfirmed claim once until settled. `UNKNOWN` never changes the last known state.
+- Unconfirmed claims: when `claim()` raises, the runner asks `current_username()`, then re-checks the name (still available on any check means the claim failed). If neither settles it, it sends one `CLAIM_UNCONFIRMED`, only checks and reports (never claims) lower-priority names, and keeps trying the name: `CLAIMED` settles it, and each time it is seen unavailable (a claim returning `UNAVAILABLE`, or a check in check-first mode) the runner asks `current_username()` again, sending `CLAIMED` or `CLAIM_FAILED` once it knows.
+- `check_before_claim` and `confirmations` are common instance keys (on `InstanceConfig`), not per-service ones.
 - Restarts: claim progress lives only in memory. At startup (with `claim = true`) the runner calls `current_username()` and holds the matching name, dropping it and everything after it. If the service returns None or errors, it logs a warning and starts with every name in rotation.
 - `config.toml` is gitignored (it holds webhooks and credentials); document new keys in `config.example.toml` and `README.md`.
 - `config.schema.json` (draft-07, referenced by `#:schema` in `config.example.toml`) is generated from the registry and each `config_model`. Regenerate it with `uv run python -m ballista.schema config.schema.json` after adding a service or changing a config model; `tests/test_schema.py` fails when it is stale. Field descriptions come from attribute docstrings, so write them for users.
@@ -173,7 +238,8 @@ class Example(Service[ExampleConfig]):
 - Set `min_interval` from the service's documented limit, or from observed behaviour when undocumented (err on the slow side). It is shared by every instance of the service.
 - On HTTP 429 or a service-specific throttle signal, raise `RateLimited(retry_after)`, passing `Service.retry_after(response)` (it reads `Retry-After`, and numeric or ISO 8601 `X-RateLimit-Reset` / `X-Rate-Limit-Reset`) or the service's own hint. The core pauses every instance of that service, uses exponential backoff with jitter when no usable hint is given (hints under 1s count as missing; hints are capped at one hour), and retries the query after the pause. Consecutive rate limits are counted per instance; only the pause is shared.
 - Never sleep and retry inside a service, never call the session in a loop to "try again", and never bypass the shared `RateLimiter`. The session's automatic retries cover only 502/503/504 and connection errors; 429 is never retried there.
-- A configured `delay` is a preference; the limiter always enforces the floor and active pauses on top of it. Claims skip the floor but wait out pauses.
+- A configured `delay` is a preference; the limiter always enforces the floor and active pauses on top of it. A claim-first (polling) claim is paced like a check; only a claim that follows an `AVAILABLE` check skips the floor, and it still waits out pauses.
+- Every declared check is its own query against the floor, so a name that passes two checks takes two intervals. Account for that when setting `min_interval`, not by skipping the limiter.
 
 ## Container constraints
 
