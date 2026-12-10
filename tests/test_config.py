@@ -1,5 +1,6 @@
 """config.toml loading and validation."""
 
+import re
 from pathlib import Path
 from textwrap import dedent
 from typing import Any
@@ -7,7 +8,9 @@ from typing import Any
 import pytest
 
 from ballista.config import ConfigError, Instance, load_config, parse_config
+from ballista.models import Availability
 from ballista.services import registry
+from ballista.services.base import Service
 from tests.conftest import FakeConfig, FakeService, NoClaimService
 
 
@@ -179,6 +182,62 @@ def test_claim_on_service_without_claim_support() -> None:
     assert errors_for(
         {"services": {"noclaim": {"usernames": ["a"], "delay": 10, "claim": True}}}
     ) == ["services.noclaim.claim: No Claim does not support claiming"]
+
+
+@pytest.fixture
+def patterned() -> type[Service]:
+    """Register a service whose usernames must be lowercase letters."""
+
+    class Patterned(Service):
+        slug = "patterned"
+        name = "Patterned"
+        min_interval = 1
+        username_pattern = re.compile(r"[a-z]+")
+        username_rule = "lowercase letters"
+
+        async def check(self, username: str) -> Availability:
+            return Availability.UNKNOWN
+
+    return Patterned
+
+
+@pytest.mark.usefixtures("patterned")
+def test_usernames_must_match_the_service_pattern() -> None:
+    assert errors_for(
+        {
+            "services": {
+                "patterned": [
+                    {"usernames": ["ok"], "delay": 1},
+                    {"usernames": ["fine", "Bad", "no_way"], "delay": 1, "claim": True},
+                ]
+            }
+        }
+    ) == [
+        "services.patterned[1].usernames[1]: not a valid Patterned username; "
+        "expected lowercase letters (got 'Bad')",
+        "services.patterned[1].usernames[2]: not a valid Patterned username; "
+        "expected lowercase letters (got 'no_way')",
+        "services.patterned[1].claim: Patterned does not support claiming",
+    ]
+
+
+def test_username_pattern_without_rule(
+    patterned: type[Service], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(patterned, "username_rule", None)
+
+    assert errors_for(
+        {"services": {"patterned": {"usernames": ["Bad"], "delay": 1}}}
+    ) == ["services.patterned.usernames[0]: not a valid Patterned username (got 'Bad')"]
+
+
+@pytest.mark.usefixtures("patterned")
+def test_matching_usernames_are_accepted() -> None:
+    [instance] = parse_config(
+        {"services": {"patterned": {"usernames": [" ok "], "delay": 1}}}, registry()
+    )
+
+    assert instance.config.usernames == ["ok"]
 
 
 @pytest.mark.parametrize(

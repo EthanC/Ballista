@@ -103,6 +103,10 @@ def test_missing_class_attributes_raise() -> None:
             {"slug": "x", "name": "X", "min_interval": 1, "config_model": dict},
             "config_model must subclass InstanceConfig",
         ),
+        (
+            {"slug": "x", "name": "X", "min_interval": 1, "username_pattern": "[a-z]+"},
+            "username_pattern must be a compiled regular expression",
+        ),
     ],
 )
 def test_invalid_class_attributes_raise(

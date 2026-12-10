@@ -1,5 +1,6 @@
 """The Service base class that every service module subclasses."""
 
+import re
 import time
 from abc import ABC, abstractmethod
 from email.utils import parsedate_to_datetime
@@ -44,6 +45,18 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
 
     config_model: ClassVar[type[InstanceConfig]] = InstanceConfig
     """Pydantic model each instance's config.toml entry is validated against."""
+
+    username_pattern: ClassVar[re.Pattern[str] | None] = None
+    """Format a registrable username must fully match, or None to accept any.
+
+    Configured usernames that do not match are rejected at startup, so a name the
+    service could never register is not reported available when it answers "not
+    found".
+    """
+
+    username_rule: ClassVar[str | None] = None
+    """``username_pattern`` in words, shown in the startup error, e.g.
+    ``"1-39 letters, digits or single hyphens"``."""
 
     supports_claim: ClassVar[bool] = False
     """True when the subclass overrides ``claim()``. Set automatically."""
@@ -92,6 +105,14 @@ class Service[C: InstanceConfig = InstanceConfig](ABC):
         ):
             raise TypeError(
                 f"Service {cls.__qualname__}.config_model must subclass InstanceConfig"
+            )
+
+        if cls.username_pattern is not None and not isinstance(
+            cls.username_pattern, re.Pattern
+        ):
+            raise TypeError(
+                f"Service {cls.__qualname__}.username_pattern must be a compiled "
+                "regular expression"
             )
 
         if (existing := _registry.get(cls.slug)) is not None:

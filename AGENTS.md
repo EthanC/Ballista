@@ -75,6 +75,8 @@ Ballista supports only the latest Python release, currently 3.15. When a new ver
 Drop one module into `src/ballista/services/` (no registration elsewhere; modules starting with `_` are skipped). Subclass `Service`; it registers itself by `slug` on import.
 
 ```python
+import re
+
 from niquests import Response
 
 from ballista.config import InstanceConfig
@@ -94,6 +96,8 @@ class Example(Service[ExampleConfig]):
     color = "1D9BF0"  # notification accent (optional)
     icon_url = "https://example.com/icon.png"  # notification thumbnail (optional)
     config_model = ExampleConfig  # only when the service has extra keys
+    username_pattern = re.compile(r"[A-Za-z0-9_]{1,15}")  # registrable names (optional)
+    username_rule = "1-15 letters, digits or underscores"  # the pattern in words
 
     async def check(self, username: str) -> Availability:
         response: Response = await self.session.get(
@@ -124,6 +128,7 @@ class Example(Service[ExampleConfig]):
 ```
 
 - `slug`, `name` and `min_interval` are required; a missing or invalid attribute, or a duplicate slug, raises `TypeError` at import.
+- Set `username_pattern` (matched with `fullmatch`) and `username_rule` whenever the service answers "not found" for names it would never register; otherwise a malformed name is reported available. Configured names that do not match fail startup with `services.<slug>[i].usernames[j]: not a valid <Name> username; expected <rule>`. Check-time code can then assume valid names, but still `quote()` them into URLs.
 - `supports_claim` is derived from whether `claim()` is overridden; `claim = true` in config is rejected for services that do not override it.
 - `setup()` runs before the first query (log in, fetch tokens); `close()` runs at the end. A failing `setup()` is retried with backoff (it may raise `RateLimited`), so it must be safe to call again; in `RUN_ONCE` mode it is retried 3 times, then the failure ends the instance.
 - `current_username()` is required whenever `claim()` is overridden (`TypeError` at import otherwise): return the name the account holds now, or None if the service cannot say. The runner uses it at startup to restore the held name, and to settle a `claim()` that raised: right after it, and again each time the name is seen unavailable, so a name another account won becomes a failed claim instead of blocking forever. The runner owns and closes `self.session`, one per instance, so cookies and credentials never leak between instances.

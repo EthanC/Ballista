@@ -189,10 +189,15 @@ def parse_config(
 
                 continue
 
+            problems: list[str] = _invalid_usernames(service, config, entry_location)
+
             if config.claim and not service.supports_claim:
-                errors.append(
+                problems.append(
                     f"{entry_location}.claim: {service.name} does not support claiming"
                 )
+
+            if problems:
+                errors.extend(problems)
 
                 continue
 
@@ -207,6 +212,27 @@ def parse_config(
         _warn(instance)
 
     return instances
+
+
+def _invalid_usernames(
+    service: type[Service[Any]], config: InstanceConfig, location: str
+) -> list[str]:
+    """Report usernames that do not match the service's ``username_pattern``.
+
+    A name the service could never register would otherwise be reported available,
+    because the service answers "not found" for it.
+    """
+    if (pattern := service.username_pattern) is None:
+        return []
+
+    rule: str = f"; expected {service.username_rule}" if service.username_rule else ""
+
+    return [
+        f"{location}.usernames[{index}]: not a valid {service.name} username{rule} "
+        f"(got {username!r})"
+        for index, username in enumerate(config.usernames)
+        if pattern.fullmatch(username) is None
+    ]
 
 
 def _warn(instance: Instance) -> None:
