@@ -10,16 +10,17 @@ Ballista watches for usernames to become available, notifies you on Discord, and
 
 **Supported services:**
 
-| Service                               | Key        | Usernames                                                                                 |
-| ------------------------------------- | ---------- | ----------------------------------------------------------------------------------------- |
-| [GitHub](https://github.com/)         | `github`   | 1-39 letters, digits or single hyphens, not starting or ending with one.                  |
-| [Mastodon](https://mastodon.social/)  | `mastodon` | 1-30 letters, digits or underscores. Checks mastodon.social only.                         |
-| [Snapchat](https://www.snapchat.com/) | `snapchat` | 3-15 letters, digits, `-`, `_` or `.`; starts with a letter, ends with a letter or digit. |
-| [Venmo](https://venmo.com/)           | `venmo`    | 5-30 letters, digits, `-` or `_`.                                                         |
-| [X](https://x.com/)                   | `x`        | 5-15 letters, digits or `_`.                                                              |
-| [YouTube](https://www.youtube.com/)   | `youtube`  | Handles without the `@`: 3-30 letters, digits, `_`, `-` or `.`.                           |
+| Service                                  | Key        | Usernames                                                                                 |
+| ---------------------------------------- | ---------- | ----------------------------------------------------------------------------------------- |
+| [GitHub](https://github.com/)            | `github`   | 1-39 letters, digits or single hyphens, not starting or ending with one.                  |
+| [Internet Archive](https://archive.org/) | `archive`  | Usernames without the `@`: 5-99 letters, digits, `-` or `_`.                              |
+| [Mastodon](https://mastodon.social/)     | `mastodon` | 1-30 letters, digits or underscores. Checks mastodon.social only.                         |
+| [Snapchat](https://www.snapchat.com/)    | `snapchat` | 3-15 letters, digits, `-`, `_` or `.`; starts with a letter, ends with a letter or digit. |
+| [Venmo](https://venmo.com/)              | `venmo`    | 5-30 letters, digits, `-` or `_`.                                                         |
+| [X](https://x.com/)                      | `x`        | 5-15 letters, digits or `_`.                                                              |
+| [YouTube](https://www.youtube.com/)      | `youtube`  | Handles without the `@`: 3-30 letters, digits, `_`, `-` or `.`.                           |
 
-None of them support claiming yet. YouTube optionally takes an `api_key` ([YouTube Data API v3](https://developers.google.com/youtube/v3/getting-started) key) to confirm handles faster; each check uses one of its 10,000 free daily quota units. Ballista logs an error for each username that breaks the service's rules and skips it (`config.toml` is left as is). Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available.
+None of them support claiming yet. YouTube optionally takes an `api_key` ([YouTube Data API v3](https://developers.google.com/youtube/v3/getting-started) key) to confirm handles faster; each check uses one of its 10,000 free daily quota units. Ballista logs an error for each username that breaks the service's rules and skips it (`config.toml` is left as is). Except on X, a name still held back after its account was deleted or suspended (Snapchat never releases these) can be reported available. On the Internet Archive, Ballista checks the `@username`, which is set from the screen name at signup and never changes; a screen name another account took by renaming is not seen, so results there are always low confidence.
 
 ## Setup
 

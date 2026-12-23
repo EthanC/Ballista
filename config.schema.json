@@ -8,6 +8,45 @@
       "description": "Service instances, keyed by service slug.",
       "type": "object",
       "properties": {
+        "archive": {
+          "title": "Internet Archive",
+          "description": "Internet Archive instances: one table, or an array of tables for several. Queries are spaced at least 5s apart.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/InstanceConfig"
+                },
+                {
+                  "properties": {
+                    "claim": {
+                      "const": false,
+                      "description": "Internet Archive does not support claiming."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/InstanceConfig"
+                  },
+                  {
+                    "properties": {
+                      "claim": {
+                        "const": false,
+                        "description": "Internet Archive does not support claiming."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
         "github": {
           "title": "GitHub",
           "description": "GitHub instances: one table, or an array of tables for several. Queries are spaced at least 5s apart.",

@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What Ballista is
 
-Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, Mastodon (mastodon.social), Snapchat, Venmo, X and YouTube, all check-only (none claim yet); YouTube takes an optional Data API key.
+Ballista checks username availability across services, reports results to Discord webhooks, and claims names on services that support it. Each service is one module in `src/ballista/services/`. Users configure any number of independent instances per service in `config.toml`. Shipped services: GitHub, Internet Archive, Mastodon (mastodon.social), Snapchat, Venmo, X and YouTube, all check-only (none claim yet); YouTube takes an optional Data API key.
 
 ## Layout
 
@@ -26,6 +26,7 @@ src/ballista/
   services/
     __init__.py      discover(), registry()
     base.py          Service ABC, @check and Check; subclasses register themselves by slug
+    archive.py       weak: GET archive.org/metadata/@<name> (the account item, not the screen name)
     github.py        reliable: GET api.github.com/users/<name> (own 60s floor); weak: HEAD github.com/<name>
     mastodon.py      reliable: mastodon.social accounts/lookup API, WebFinger; weak: HEAD /@<name>
     snapchat.py      weak: HEAD snapchat.com/@<name>
